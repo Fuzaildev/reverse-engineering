@@ -40,10 +40,13 @@ blob-report
 *.tsbuildinfo
 .agents
 
-# Kept local: CI config, lockfile, notes, and browser tests
+# Kept local: tooling, notes, and tests
 .github
+.oxlintrc.json
 package-lock.json
+skills-lock.json
 e2e
 playwright.config.ts
+src/test
+*.test.ts
 *.md
-!/README.md
