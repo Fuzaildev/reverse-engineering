@@ -937,7 +937,7 @@ button.tool.active {
   background: var(--rv-stage);
 }
 .editor-main {
-  overflow: auto;
+  overflow: hidden;
   padding: var(--rv-space-6);
   display: flex;
   flex-direction: column;
@@ -946,6 +946,7 @@ button.tool.active {
   gap: var(--rv-space-4);
   background: var(--rv-stage);
   min-width: 0;
+  min-height: 0;
 }
 
 /* Left tool rail */
@@ -1083,6 +1084,7 @@ button.tool.active {
 }
 
 .pages-panel {
+  flex: 0 0 auto;
   width: min(100%, 920px);
   background: var(--rv-stage-raised);
   border: 1px solid var(--rv-stage-line);
@@ -1208,6 +1210,13 @@ button.tool.active {
   color: var(--rv-stage-muted);
 }
 .canvas-stage {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: safe center;
+  justify-content: safe center;
   background: transparent;
   padding: var(--rv-space-5);
   border: none;

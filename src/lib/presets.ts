@@ -1,4 +1,4 @@
-export type PresetId = 'ig-post' | 'ig-story' | 'yt-thumb' | 'x-post'
+export type PresetId = 'ig-post' | 'ig-story' | 'yt-thumb' | 'x-post' | 'li-banner' | 'ppt'
 
 export interface CanvasPreset {
   id: PresetId
@@ -36,6 +36,20 @@ export const PRESETS: CanvasPreset[] = [
     width: 1600,
     height: 900,
     description: '16:9 landscape',
+  },
+  {
+    id: 'li-banner',
+    label: 'LinkedIn Banner',
+    width: 1584,
+    height: 396,
+    description: 'Profile banner',
+  },
+  {
+    id: 'ppt',
+    label: 'PPT',
+    width: 1920,
+    height: 1080,
+    description: '16:9 slide',
   },
 ]
 

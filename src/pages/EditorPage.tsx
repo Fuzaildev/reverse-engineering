@@ -225,8 +225,8 @@ export function EditorPage() {
       <div className={`editor-body${compact ? ' is-compact' : ''}`}>
         <ToolRail />
         <main className="editor-main">
-          <PagesPanel />
           <FabricCanvas design={design} />
+          <PagesPanel />
         </main>
         {compact && panelOpen ? (
           <button

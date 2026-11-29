@@ -347,7 +347,7 @@ export function LandingPage() {
         <div className="landing-wall-head">
           <div>
             <p className="landing-kicker">Formats</p>
-            <h2>Four canvases. Real pixels.</h2>
+            <h2>The right canvas. Real pixels.</h2>
           </div>
           <Link to="/create" className="landing-text-link">
             Start blank

@@ -4,24 +4,52 @@ import { InlineNotice } from './UiNotice'
 import {
   EXAMPLE_PROMPTS,
   MOOD_OPTIONS,
+  designsFromModelPlan,
   generateDesignsFromPrompt,
   type DesignMood,
   type GeneratedDesign,
 } from '../lib/promptDesign'
+import { requestPromptPlan } from '../lib/promptPlan'
 import { PRESETS, type PresetId } from '../lib/presets'
 
 type FormatFilter = PresetId | 'all'
 
 const MIN_WORDS = 3
 
-const PROMPT_EXAMPLES: { label: string; prompt: (typeof EXAMPLE_PROMPTS)[number] }[] = [
+const PROMPT_EXAMPLES: { label: string; prompt: string }[] = [
   { label: 'Spring menu', prompt: EXAMPLE_PROMPTS[0] },
   { label: 'Figma tutorial', prompt: EXAMPLE_PROMPTS[1] },
   { label: 'Quiet quote', prompt: EXAMPLE_PROMPTS[2] },
   { label: 'Tool launch', prompt: EXAMPLE_PROMPTS[3] },
   { label: 'Archive sale', prompt: EXAMPLE_PROMPTS[4] },
   { label: 'Issue twelve', prompt: EXAMPLE_PROMPTS[5] },
+  { label: 'LinkedIn banner', prompt: 'LinkedIn banner for a product designer shipping local tools' },
+  { label: 'Slide deck', prompt: 'PPT for a coffee shop spring menu launch' },
 ]
+
+function sizeLabel(id: PresetId) {
+  switch (id) {
+    case 'ig-post':
+      return 'Post'
+    case 'ig-story':
+      return 'Story'
+    case 'yt-thumb':
+      return 'Thumbnail'
+    case 'x-post':
+      return 'X Post'
+    case 'li-banner':
+      return 'LinkedIn'
+    case 'ppt':
+      return 'PPT'
+    default:
+      return id
+  }
+}
+
+function frameAspect(width: number, height: number) {
+  if (width / height < 0.85) return '3 / 4'
+  return `${width} / ${height}`
+}
 
 interface PromptStudioProps {
   onOpen: (generated: GeneratedDesign) => void | Promise<void>
@@ -48,17 +76,40 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
     }
     setBusy(true)
     setError(null)
-    await new Promise((resolve) => setTimeout(resolve, 280))
     try {
-      const { intent, results: next } = generateDesignsFromPrompt(trimmed, {
+      const { intent, results: local } = generateDesignsFromPrompt(trimmed, {
         presetId: format,
         mood,
         limit: compact ? 50 : 60,
       })
+      let next = local
+      let source = 'on this device'
+      try {
+        const remote = await requestPromptPlan({
+          prompt: trimmed,
+          presetId: intent.presetId,
+          mood: intent.mood,
+        })
+        if (remote.ok) {
+          const planned = designsFromModelPlan(intent, remote.plan)
+          if (planned.length > 0) {
+            next = planned
+            source = remote.model
+          }
+        } else if (remote.reason === 'upstream') {
+          source = 'on this device, model unavailable'
+        }
+      } catch {
+        source = 'on this device, model unavailable'
+      }
       setResults(next)
       const presetLabel = PRESETS.find((p) => p.id === intent.presetId)?.label ?? intent.presetId
+      const pages =
+        intent.presetId === 'ppt' && next[0]
+          ? ` · ${Math.min(...next.map((item) => item.document.pages.length))}–${Math.max(...next.map((item) => item.document.pages.length))} pages`
+          : ''
       setIntentLabel(
-        `${intent.title} · ${presetLabel}${intent.mood !== 'auto' ? ` · ${intent.mood}` : ''}`,
+        `${intent.title} · ${presetLabel}${pages}${intent.mood !== 'auto' ? ` · ${intent.mood}` : ''} · ${source}`,
       )
       if (next.length === 0) {
         setError('No layouts matched that prompt. Try a clearer description or a different size.')
@@ -85,8 +136,9 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
           <p className="landing-kicker">Prompt Studio</p>
           <h2>{compact ? 'Describe a design' : 'Start from a prompt'}</h2>
           <p className="prompt-studio-lede">
-            Describe what you need. Reverse reads the brief on this device and returns finished
-            layouts — use one as it is, or open it and edit every layer.
+            Describe what you need. With an API key, a model plans each layout from that
+            sentence. Without one, Reverse draws the layouts on this device. Open any result and
+            edit every layer.
           </p>
         </div>
       </div>
@@ -135,7 +187,7 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
                 aria-pressed={format === preset.id}
                 onClick={() => setFormat(preset.id)}
               >
-                {preset.label.replace('Instagram ', '').replace('YouTube ', '').replace('X / Twitter ', 'X ')}
+                {sizeLabel(preset.id)}
               </button>
             ))}
           </div>
@@ -213,7 +265,10 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
                 className="prompt-result-card"
                 onClick={() => void openResult(item)}
               >
-                <div className="prompt-result-visual">
+                <div
+                  className="prompt-result-visual"
+                  style={{ aspectRatio: frameAspect(item.document.width, item.document.height) }}
+                >
                   <DesignPreview
                     className="prompt-result-preview"
                     width={item.document.width}

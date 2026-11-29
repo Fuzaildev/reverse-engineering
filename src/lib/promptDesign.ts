@@ -9,8 +9,19 @@ import {
 } from './designSchema'
 import { inferRole } from './compositionLab'
 import { measureTextLineWidth } from './geometry'
-import { PRESETS, type PresetId } from './presets'
-import { TEMPLATES } from '../templates'
+import { getPreset, PRESETS, type PresetId } from './presets'
+import type { PlannedFrame, PromptPlan } from './promptPlan'
+import {
+  STUDIO_BANNER_COMPOSITIONS,
+  STUDIO_FRAME_COMPOSITIONS,
+  STUDIO_PALETTE_IDS,
+  buildDeckPages,
+  renderStudioFrame,
+  type StudioComposition,
+  type StudioCopy,
+  type StudioFace,
+  type StudioPaletteId,
+} from '../templates/studio'
 
 export type DesignMood = 'auto' | 'bold' | 'soft' | 'dark' | 'bright' | 'editorial'
 
@@ -24,6 +35,8 @@ export interface PromptIntent {
   kicker: string
   cta: string
   keywords: string[]
+  /** True when the sentence or the size control names one canvas. */
+  formatLocked: boolean
 }
 
 export interface GeneratedDesign {
@@ -54,9 +67,11 @@ export const MOOD_OPTIONS: { id: DesignMood; label: string }[] = [
 ]
 
 const PRESET_HINTS: Array<{ id: PresetId; words: string[] }> = [
+  { id: 'li-banner', words: ['linkedin banner', 'linkedin cover', 'linkedin header', 'profile banner', 'linkedin'] },
+  { id: 'ppt', words: ['powerpoint', 'power point', 'slide deck', 'keynote', 'slides', 'ppt'] },
   { id: 'ig-story', words: ['story', 'stories', 'reel', 'reels', 'vertical', '9:16', 'tiktok'] },
   { id: 'yt-thumb', words: ['youtube', 'thumbnail', 'thumb', 'yt', '16:9 video', 'tutorial video'] },
-  { id: 'x-post', words: ['twitter', 'tweet', 'x post', 'thread', 'banner', 'wide'] },
+  { id: 'x-post', words: ['twitter', 'tweet', 'x post', 'thread'] },
   { id: 'ig-post', words: ['instagram', 'ig post', 'square', 'carousel', 'feed', '1:1'] },
 ]
 
@@ -121,6 +136,12 @@ const FORMAT_WORDS = [
   'graphic',
   'graphics',
   'announcement',
+  'banner',
+  'slide',
+  'slides',
+  'deck',
+  'powerpoint',
+  'keynote',
 ]
 
 const LEADING_NOISE =
@@ -175,15 +196,9 @@ export function parsePromptIntent(
   const prompt = cleanPhrase(raw)
   const lower = prompt.toLowerCase()
 
-  let presetId: PresetId = overrides.presetId ?? 'ig-post'
-  if (!overrides.presetId) {
-    for (const hint of PRESET_HINTS) {
-      if (includesAny(lower, hint.words)) {
-        presetId = hint.id
-        break
-      }
-    }
-  }
+  const namedPreset = presetFromPrompt(prompt)
+  const presetId: PresetId = overrides.presetId ?? namedPreset ?? 'ig-post'
+  const formatLocked = Boolean(overrides.presetId) || namedPreset !== null
 
   let category: TemplateCategory | 'all' = overrides.category ?? 'all'
   if (!overrides.category || overrides.category === 'all') {
@@ -261,7 +276,16 @@ export function parsePromptIntent(
     kicker,
     cta,
     keywords,
+    formatLocked,
   }
+}
+
+export function presetFromPrompt(raw: string): PresetId | null {
+  const lower = cleanPhrase(raw).toLowerCase()
+  for (const hint of PRESET_HINTS) {
+    if (includesAny(lower, hint.words)) return hint.id
+  }
+  return null
 }
 
 function luminance(hex: string) {
@@ -310,23 +334,37 @@ function mapPalette(source: string[], target: string[]) {
   return map
 }
 
+function paintObjects(objects: DesignObject[], map: Map<string, string>): DesignObject[] {
+  return objects.map((object) => {
+    if (!('fill' in object) || typeof object.fill !== 'string') return object
+    const next = map.get(object.fill.toLowerCase())
+    return next ? { ...object, fill: next } : object
+  })
+}
+
 function recolorDocument(
   doc: DesignDocument,
   mood: DesignMood,
 ): DesignDocument {
   if (mood === 'auto') return doc
   const palette = PALETTES[mood]
-  const source = collectColors(doc)
-  const map = mapPalette(source, palette)
-  const objects = doc.objects.map((object) => {
-    if (!('fill' in object) || typeof object.fill !== 'string') return object
-    const next = map.get(object.fill.toLowerCase())
-    return next ? { ...object, fill: next } : object
+  const pages = doc.pages.map((page) => {
+    const source = collectColors(page)
+    const map = mapPalette(source, palette)
+    return {
+      ...page,
+      background: map.get(page.background.toLowerCase()) ?? palette[0]!,
+      objects: paintObjects(page.objects, map),
+    }
   })
+  const active = pages.find((page) => page.id === doc.activePageId) ?? pages[0]
   return {
     ...doc,
-    background: map.get(doc.background.toLowerCase()) ?? palette[0]!,
-    objects,
+    pages,
+    background: active?.background ?? doc.background,
+    objects: active?.objects ?? doc.objects,
+    width: active?.width ?? doc.width,
+    height: active?.height ?? doc.height,
   }
 }
 
@@ -448,6 +486,164 @@ function explainMatch(template: DesignTemplate, intent: PromptIntent) {
   return bits.join(' · ')
 }
 
+const PALETTE_LABELS: Record<StudioPaletteId, string> = {
+  ink: 'Ink',
+  forest: 'Forest',
+  paper: 'Paper',
+  night: 'Night',
+  berry: 'Berry',
+  coral: 'Coral',
+  sea: 'Sea',
+  chalk: 'Chalk',
+  cobalt: 'Cobalt',
+  saffron: 'Saffron',
+  rose: 'Rose',
+  leaf: 'Leaf',
+  sky: 'Sky',
+  navy: 'Navy',
+  cocoa: 'Cocoa',
+  cyan: 'Cyan',
+}
+
+function compositionsFor(presetId: PresetId): StudioComposition[] {
+  return presetId === 'li-banner' ? STUDIO_BANNER_COMPOSITIONS : STUDIO_FRAME_COMPOSITIONS
+}
+
+function fitObjects(objects: DesignObject[], width: number) {
+  for (const object of objects) {
+    if (object.type !== 'text') continue
+    fitTextLine(object, object.boxWidth ?? Math.max(160, width * 0.72))
+  }
+  return objects
+}
+
+function slideCopies(intent: PromptIntent, count: number): StudioCopy[] {
+  const subject = intent.title
+  const beats: StudioCopy[] = [
+    { kicker: intent.kicker, headline: subject, subhead: intent.subtitle, detail: 'A finished deck', cta: intent.cta },
+    { kicker: 'AGENDA', headline: 'What this covers', subhead: subject, detail: intent.subtitle, cta: 'Begin' },
+    { kicker: '01', headline: 'The idea', subhead: subject, detail: intent.subtitle, cta: 'Next' },
+    { kicker: '02', headline: 'Who it is for', subhead: subject, detail: 'The people in the room', cta: 'Next' },
+    { kicker: '03', headline: 'Why now', subhead: intent.subtitle, detail: subject, cta: 'Next' },
+    { kicker: '04', headline: 'How it works', subhead: 'Three clear moves', detail: subject, cta: 'Next' },
+    { kicker: '05', headline: 'What changes', subhead: subject, detail: intent.subtitle, cta: 'Next' },
+    { kicker: '06', headline: 'Proof', subhead: 'Seen up close', detail: subject, cta: 'Next' },
+    { kicker: '07', headline: 'The offer', subhead: intent.cta, detail: subject, cta: intent.cta },
+    { kicker: 'NOTE', headline: subject, subhead: 'Worth keeping', detail: intent.subtitle, cta: 'Hold this' },
+    { kicker: '08', headline: 'The plan', subhead: 'This week', detail: subject, cta: 'Next' },
+    { kicker: '09', headline: 'What to ship', subhead: intent.subtitle, detail: subject, cta: 'Make it' },
+    { kicker: '10', headline: 'Questions', subhead: subject, detail: 'Leave room', cta: 'Ask' },
+    { kicker: '11', headline: 'What to leave out', subhead: subject, detail: intent.subtitle, cta: 'Skip it' },
+    { kicker: 'CLOSE', headline: intent.cta, subhead: subject, detail: intent.subtitle, cta: intent.cta },
+  ]
+  return beats.slice(0, count)
+}
+
+function buildPresentationDecks(intent: PromptIntent, limit: number): GeneratedDesign[] {
+  const preset = getPreset('ppt')
+  const faces: StudioFace[] = ['serif', 'display']
+  const count = Math.min(limit, 24)
+  return Array.from({ length: count }, (_, index) => {
+    const pageCount = 10 + (index % 6)
+    const paletteId = STUDIO_PALETTE_IDS[index % STUDIO_PALETTE_IDS.length]!
+    const face = faces[Math.floor(index / STUDIO_PALETTE_IDS.length) % faces.length]!
+    const compositions = STUDIO_FRAME_COMPOSITIONS.map(
+      (_, offset) => STUDIO_FRAME_COMPOSITIONS[(offset + index) % STUDIO_FRAME_COMPOSITIONS.length]!,
+    )
+    const pages = buildDeckPages({
+      width: preset.width,
+      height: preset.height,
+      paletteId,
+      face,
+      slides: slideCopies(intent, pageCount),
+      compositions,
+    }).map((page) => ({
+      ...page,
+      id: crypto.randomUUID(),
+      objects: fitObjects(page.objects.map((object) => ({ ...object })), page.width),
+    }))
+    const active = pages[0]!
+    const drafted: DesignDocument = {
+      version: DESIGN_SCHEMA_VERSION,
+      id: crypto.randomUUID(),
+      name: `${intent.title} · ${PALETTE_LABELS[paletteId]}`,
+      presetId: 'ppt',
+      pages,
+      activePageId: active.id,
+      width: active.width,
+      height: active.height,
+      background: active.background,
+      objects: active.objects,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    const document = intent.mood === 'auto' ? drafted : recolorDocument(drafted, intent.mood)
+    return {
+      id: `gen-${crypto.randomUUID()}`,
+      name: document.name,
+      reason: `PPT · ${pageCount} pages`,
+      score: 100 - index,
+      document,
+      sourceTemplateId: `deck-${paletteId}-${face}-${index}`,
+    }
+  })
+}
+
+function synthesizeFrames(intent: PromptIntent, count: number): GeneratedDesign[] {
+  const preset = getPreset(intent.presetId)
+  const compositions = compositionsFor(intent.presetId)
+  const faces: StudioFace[] = ['serif', 'display']
+  return Array.from({ length: count }, (_, index) => {
+    const paletteId = STUDIO_PALETTE_IDS[(index * 5) % STUDIO_PALETTE_IDS.length]!
+    const face = faces[index % faces.length]!
+    const composition = compositions[index % compositions.length]!
+    const frame = renderStudioFrame(
+      composition,
+      paletteId,
+      face,
+      {
+        kicker: intent.kicker,
+        headline: intent.title,
+        subhead: intent.subtitle,
+        detail: intent.subtitle,
+        cta: intent.cta,
+      },
+      preset.width,
+      preset.height,
+    )
+    const pageId = `synth-${index}`
+    const template: DesignTemplate = {
+      id: `synth-${composition}-${index}`,
+      name: `${PALETTE_LABELS[paletteId]} ${composition}`,
+      category: intent.category === 'all' ? 'Launch' : intent.category,
+      summary: intent.title,
+      presetId: intent.presetId,
+      thumbnailBg: frame.background,
+      keywords: intent.keywords,
+      document: {
+        version: DESIGN_SCHEMA_VERSION,
+        presetId: intent.presetId,
+        pages: [
+          {
+            id: pageId,
+            name: 'Page 1',
+            width: preset.width,
+            height: preset.height,
+            background: frame.background,
+            objects: frame.objects,
+          },
+        ],
+        activePageId: pageId,
+        width: preset.width,
+        height: preset.height,
+        background: frame.background,
+        objects: frame.objects,
+      },
+    }
+    return cloneWithIntent(template, intent, index)
+  })
+}
+
 export function generateDesignsFromPrompt(
   rawPrompt: string,
   options: {
@@ -463,17 +659,113 @@ export function generateDesignsFromPrompt(
     category: options.category,
   })
 
-  const ranked = [...TEMPLATES]
-    .map((template) => ({ template, score: scoreTemplate(template, intent) }))
-    .sort((a, b) => b.score - a.score)
-
   const limit = Math.max(options.limit ?? 60, 1)
-  const preferred = ranked.filter((item) => item.template.presetId === intent.presetId)
-  const others = ranked.filter((item) => item.template.presetId !== intent.presetId)
-  const pool = [...preferred, ...others].slice(0, limit)
+  if (intent.presetId === 'ppt') {
+    return { intent, results: buildPresentationDecks(intent, limit) }
+  }
+  return { intent, results: synthesizeFrames(intent, limit) }
+}
 
-  const results = pool.map((item, index) => cloneWithIntent(item.template, intent, index))
-  return { intent, results }
+function copyOf(frame: PlannedFrame) {
+  return {
+    kicker: frame.kicker,
+    headline: frame.headline,
+    subhead: frame.subhead,
+    detail: frame.detail,
+    cta: frame.cta,
+  }
+}
+
+export function designsFromModelPlan(intent: PromptIntent, plan: PromptPlan): GeneratedDesign[] {
+  if (intent.presetId === 'ppt') {
+    const preset = getPreset('ppt')
+    return plan.decks.map((deck, index) => {
+      const pages = buildDeckPages({
+        width: preset.width,
+        height: preset.height,
+        paletteId: deck.palette,
+        face: deck.face,
+        slides: deck.slides.map(copyOf),
+        compositions: deck.slides.map((slide) => slide.composition),
+      }).map((page) => ({
+        ...page,
+        id: crypto.randomUUID(),
+        objects: fitObjects(page.objects.map((object) => ({ ...object })), page.width),
+      }))
+      const active = pages[0]
+      if (!active) {
+        return null
+      }
+      const document: DesignDocument = {
+        version: DESIGN_SCHEMA_VERSION,
+        id: crypto.randomUUID(),
+        name: `${intent.title} · ${PALETTE_LABELS[deck.palette]}`,
+        presetId: 'ppt',
+        pages,
+        activePageId: active.id,
+        width: active.width,
+        height: active.height,
+        background: active.background,
+        objects: active.objects,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      }
+      return {
+        id: `gen-${crypto.randomUUID()}`,
+        name: document.name,
+        reason: `PPT · ${pages.length} pages · model`,
+        score: 100 - index,
+        document,
+        sourceTemplateId: `plan-deck-${deck.palette}-${index}`,
+      }
+    }).filter((item): item is GeneratedDesign => item !== null)
+  }
+
+  const preset = getPreset(intent.presetId)
+  return plan.designs.map((frame, index) => {
+    const rendered = renderStudioFrame(
+      frame.composition,
+      frame.palette,
+      frame.face,
+      copyOf(frame),
+      preset.width,
+      preset.height,
+    )
+    const pageId = crypto.randomUUID()
+    const document: DesignDocument = {
+      version: DESIGN_SCHEMA_VERSION,
+      id: crypto.randomUUID(),
+      name: `${frame.headline} · ${PALETTE_LABELS[frame.palette]}`,
+      presetId: intent.presetId,
+      pages: [
+        {
+          id: pageId,
+          name: 'Page 1',
+          width: preset.width,
+          height: preset.height,
+          background: rendered.background,
+          objects: fitObjects(rendered.objects.map((object) => ({ ...object })), preset.width),
+        },
+      ],
+      activePageId: pageId,
+      width: preset.width,
+      height: preset.height,
+      background: rendered.background,
+      objects: [],
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    const page = document.pages[0]!
+    document.objects = page.objects
+    return {
+      id: `gen-${crypto.randomUUID()}`,
+      name: document.name,
+      reason: `${preset.label} · ${frame.composition} · model`,
+      score: 100 - index,
+      document,
+      sourceTemplateId: `plan-${frame.composition}-${index}`,
+    }
+  })
 }
 
 /** Magic Write–style local copy helpers for selected text. */
