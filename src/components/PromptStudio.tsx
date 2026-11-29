@@ -221,6 +221,7 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
                     background={item.document.background}
                     objects={item.document.objects}
                     title={item.name}
+                    fit="meet"
                   />
                   <span className="template-open">Open</span>
                 </div>

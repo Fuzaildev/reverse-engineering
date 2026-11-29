@@ -2948,15 +2948,23 @@ button.tool.active {
 }
 .prompt-result-visual {
   position: relative;
-  aspect-ratio: 4 / 3;
+  aspect-ratio: 1 / 1;
   background: var(--rv-surface-2);
   display: grid;
   place-items: center;
   overflow: hidden;
+  padding: 0.65rem;
 }
 .prompt-result-preview {
-  width: 78%;
-  height: 78%;
+  width: 100%;
+  height: 100%;
+}
+.prompt-result-card .template-open {
+  opacity: 0;
+}
+.prompt-result-card:hover .template-open,
+.prompt-result-card:focus-visible .template-open {
+  opacity: 1;
 }
 .prompt-result-meta {
   padding: 0.75rem 0.85rem 0.9rem;
