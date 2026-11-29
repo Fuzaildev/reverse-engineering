@@ -1,0 +1,61 @@
+{
+  "version": 5,
+  "id": "fixture-text-rotation",
+  "name": "Text rotation",
+  "presetId": "ig-post",
+  "pages": [
+    {
+      "id": "fixture-page-1",
+      "name": "Page 1",
+      "width": 1080,
+      "height": 1080,
+      "background": "#f4f1ea",
+      "objects": [
+        {
+          "id": "text-rotate",
+          "type": "text",
+          "left": 420,
+          "top": 360,
+          "angle": 27,
+          "scaleX": 1,
+          "scaleY": 1,
+          "flipX": false,
+          "flipY": false,
+          "text": "Rotated copy",
+          "fontSize": 48,
+          "fontFamily": "Georgia, serif",
+          "fontWeight": 600,
+          "fill": "#0b6e4f",
+          "textAlign": "left",
+          "boxWidth": 400
+        }
+      ]
+    }
+  ],
+  "activePageId": "fixture-page-1",
+  "width": 1080,
+  "height": 1080,
+  "background": "#f4f1ea",
+  "objects": [
+    {
+      "id": "text-rotate",
+      "type": "text",
+      "left": 420,
+      "top": 360,
+      "angle": 27,
+      "scaleX": 1,
+      "scaleY": 1,
+      "flipX": false,
+      "flipY": false,
+      "text": "Rotated copy",
+      "fontSize": 48,
+      "fontFamily": "Georgia, serif",
+      "fontWeight": 600,
+      "fill": "#0b6e4f",
+      "textAlign": "left",
+      "boxWidth": 400
+    }
+  ],
+  "createdAt": 1700000000000,
+  "updatedAt": 1700000000100
+}

@@ -145,6 +145,7 @@ export function flipSelection(axis: 'x' | 'y') {
   const items = targets()
   if (!canvas || items.length === 0) return
   for (const obj of items) {
+    // Persist via fabricToDesignObject → flipX/flipY on the document node.
     if (axis === 'x') obj.set('flipX', !obj.flipX)
     else obj.set('flipY', !obj.flipY)
     obj.setCoords()
@@ -333,6 +334,8 @@ export function setObjectTransform(patch: {
   height?: number
   scaleX?: number
   scaleY?: number
+  flipX?: boolean
+  flipY?: boolean
 }) {
   const canvas = canvasOf()
   const items = targets()
@@ -343,13 +346,16 @@ export function setObjectTransform(patch: {
   if (patch.angle != null) obj.set('angle', patch.angle)
   if (patch.scaleX != null) obj.set('scaleX', patch.scaleX)
   if (patch.scaleY != null) obj.set('scaleY', patch.scaleY)
+  if (patch.flipX != null) obj.set('flipX', patch.flipX)
+  if (patch.flipY != null) obj.set('flipY', patch.flipY)
+  // Inspector "width/height" edits visual size by adjusting scale, not base geometry.
   if (patch.width != null && 'width' in obj) {
-    const current = (obj.width ?? 1) * (obj.scaleX ?? 1)
-    if (current > 0) obj.set('scaleX', patch.width / (obj.width ?? 1))
+    const base = obj.width ?? 1
+    if (base > 0) obj.set('scaleX', patch.width / base)
   }
   if (patch.height != null && 'height' in obj) {
-    const current = (obj.height ?? 1) * (obj.scaleY ?? 1)
-    if (current > 0) obj.set('scaleY', patch.height / (obj.height ?? 1))
+    const base = obj.height ?? 1
+    if (base > 0) obj.set('scaleY', patch.height / base)
   }
   obj.setCoords()
   canvas.requestRenderAll()

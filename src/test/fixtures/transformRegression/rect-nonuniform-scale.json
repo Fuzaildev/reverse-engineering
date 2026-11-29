@@ -1,0 +1,57 @@
+{
+  "version": 5,
+  "id": "fixture-rect-nonuniform-scale",
+  "name": "Rect non-uniform scale",
+  "presetId": "ig-post",
+  "pages": [
+    {
+      "id": "fixture-page-1",
+      "name": "Page 1",
+      "width": 1080,
+      "height": 1080,
+      "background": "#f4f1ea",
+      "objects": [
+        {
+          "id": "rect-scale",
+          "type": "rect",
+          "left": 540,
+          "top": 540,
+          "angle": 0,
+          "scaleX": 1.4,
+          "scaleY": 0.7,
+          "flipX": false,
+          "flipY": false,
+          "width": 220,
+          "height": 140,
+          "fill": "#c6a15b",
+          "rx": 12,
+          "ry": 12
+        }
+      ]
+    }
+  ],
+  "activePageId": "fixture-page-1",
+  "width": 1080,
+  "height": 1080,
+  "background": "#f4f1ea",
+  "objects": [
+    {
+      "id": "rect-scale",
+      "type": "rect",
+      "left": 540,
+      "top": 540,
+      "angle": 0,
+      "scaleX": 1.4,
+      "scaleY": 0.7,
+      "flipX": false,
+      "flipY": false,
+      "width": 220,
+      "height": 140,
+      "fill": "#c6a15b",
+      "rx": 12,
+      "ry": 12
+    }
+  ],
+  "createdAt": 1700000000000,
+  "updatedAt": 1700000000100
+}

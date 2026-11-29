@@ -1,0 +1,63 @@
+{
+  "version": 5,
+  "id": "fixture-text-nondefault-scale",
+  "name": "Text non-default scale",
+  "presetId": "ig-post",
+  "pages": [
+    {
+      "id": "fixture-page-1",
+      "name": "Page 1",
+      "width": 1080,
+      "height": 1080,
+      "background": "#f4f1ea",
+      "objects": [
+        {
+          "id": "text-scale",
+          "type": "text",
+          "left": 200,
+          "top": 180,
+          "angle": 0,
+          "scaleX": 1.4,
+          "scaleY": 0.7,
+          "flipX": false,
+          "flipY": false,
+          "text": "Scaled headline",
+          "fontSize": 64,
+          "fontFamily": "Georgia, serif",
+          "fontWeight": 700,
+          "fill": "#10241f",
+          "textAlign": "left",
+          "boxWidth": 520,
+          "lineHeight": 1.1
+        }
+      ]
+    }
+  ],
+  "activePageId": "fixture-page-1",
+  "width": 1080,
+  "height": 1080,
+  "background": "#f4f1ea",
+  "objects": [
+    {
+      "id": "text-scale",
+      "type": "text",
+      "left": 200,
+      "top": 180,
+      "angle": 0,
+      "scaleX": 1.4,
+      "scaleY": 0.7,
+      "flipX": false,
+      "flipY": false,
+      "text": "Scaled headline",
+      "fontSize": 64,
+      "fontFamily": "Georgia, serif",
+      "fontWeight": 700,
+      "fill": "#10241f",
+      "textAlign": "left",
+      "boxWidth": 520,
+      "lineHeight": 1.1
+    }
+  ],
+  "createdAt": 1700000000000,
+  "updatedAt": 1700000000100
+}

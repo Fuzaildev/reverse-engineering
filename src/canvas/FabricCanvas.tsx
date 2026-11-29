@@ -6,6 +6,7 @@ import {
   FabricImage,
   FabricText,
   Rect,
+  Textbox,
   type FabricObject,
   type TPointerEventInfo,
 } from 'fabric'
@@ -23,7 +24,8 @@ import {
   snapMoving,
   ungroupSelection,
 } from '../lib/commands'
-import type { DesignDocument } from '../lib/designSchema'
+import { putAsset, getAssetObjectUrl } from '../lib/assets'
+import { fullImageCrop, type DesignDocument } from '../lib/designSchema'
 import { CanvasOverlays } from '../components/CanvasOverlays'
 import { applyBackground, hydrateCanvas, remeasureText } from '../lib/fabricBridge'
 import { ensureFonts, FONT_SANS } from '../lib/fonts'
@@ -50,6 +52,7 @@ export function FabricCanvas({ design }: Props) {
   const setHistory = useEditorStore((s) => s.setHistory)
   const setSelection = useEditorStore((s) => s.setSelection)
   const persist = useEditorStore((s) => s.persist)
+  const requestAutosave = useEditorStore((s) => s.requestAutosave)
 
   useEffect(() => {
     if (!hostRef.current) return
@@ -76,16 +79,33 @@ export function FabricCanvas({ design }: Props) {
       const text = active instanceof FabricText ? active : null
       const box = active.getBoundingRect()
       const shadow = active.shadow as { color?: string; blur?: number; offsetX?: number; offsetY?: number } | null
+      const isImage = active instanceof FabricImage || active.get('ocType') === 'image'
+      const imageFitRaw = active.get('ocFit')
+      const ocType = String(active.get('ocType') || active.type || '')
+      const selectionType =
+        objects.length > 1
+          ? 'selection'
+          : ocType === 'textbox'
+            ? 'text'
+            : ocType
+      const weight = text?.fontWeight
       const selection: SelectionState = {
         count: objects.length,
         ids: objects.map((obj) => String(obj.get('ocId') ?? '')),
-        type: objects.length > 1 ? 'selection' : String(active.get('ocType') || active.type),
+        type: selectionType,
         fill: String(active.fill ?? '#111827'),
         opacity: active.opacity ?? 1,
         text: text?.text ?? '',
         fontSize: text?.fontSize ?? 48,
         fontFamily: text?.fontFamily ?? FONT_SANS,
+        fontWeight: weight ?? 'normal',
+        fontStyle:
+          text?.fontStyle === 'italic' || text?.fontStyle === 'oblique' ? 'italic' : 'normal',
+        underline: Boolean(text?.underline),
         textAlign: (text?.textAlign as SelectionState['textAlign']) ?? 'left',
+        lineHeight: text?.lineHeight ?? 1.16,
+        charSpacing: text?.charSpacing ?? 0,
+        boxWidth: text instanceof Textbox ? Math.round(text.width ?? 0) : 0,
         locked: Boolean(active.get('ocLocked')),
         role: (active.get('ocRole') as SelectionState['role']) || 'auto',
         left: Math.round(active.left ?? 0),
@@ -105,6 +125,20 @@ export function FabricCanvas({ design }: Props) {
         stroke: typeof active.stroke === 'string' ? active.stroke : '#000000',
         strokeWidth: active.strokeWidth ?? 0,
         visible: active.visible !== false,
+        assetId: String(active.get('ocAssetId') ?? ''),
+        imageFit:
+          imageFitRaw === 'cover' || imageFitRaw === 'stretch' || imageFitRaw === 'contain'
+            ? imageFitRaw
+            : 'contain',
+        naturalWidth: Number(active.get('ocNaturalWidth')) || (isImage ? active.width ?? 0 : 0),
+        naturalHeight: Number(active.get('ocNaturalHeight')) || (isImage ? active.height ?? 0 : 0),
+        frameWidth: Number(active.get('ocFrameWidth')) || 0,
+        frameHeight: Number(active.get('ocFrameHeight')) || 0,
+        cropX: isImage && active instanceof FabricImage ? active.cropX ?? 0 : 0,
+        cropY: isImage && active instanceof FabricImage ? active.cropY ?? 0 : 0,
+        cropWidth: isImage && active instanceof FabricImage ? active.width ?? 0 : 0,
+        cropHeight: isImage && active instanceof FabricImage ? active.height ?? 0 : 0,
+        missingAsset: Boolean(active.get('ocMissingAsset')),
       }
       setSelection(selection)
     }
@@ -141,7 +175,12 @@ export function FabricCanvas({ design }: Props) {
       publishSelection()
       markDirty()
       if (commitTimer.current != null) window.clearTimeout(commitTimer.current)
-      commitTimer.current = window.setTimeout(flushCommit, 160)
+      // History snapshots stay snappy; IndexedDB autosave is separately debounced.
+      commitTimer.current = window.setTimeout(() => {
+        commitTimer.current = null
+        pushHistory()
+        requestAutosave()
+      }, 160)
     }
 
     const boot = async () => {
@@ -182,23 +221,30 @@ export function FabricCanvas({ design }: Props) {
       refreshLayers(canvas)
       publishSelection()
       setHistoryFlags(i > 0, i < historyRef.current.length - 1)
-      markDirty()
-      void persist()
+      requestAutosave()
       restoringRef.current = false
     }
 
     const undo = async () => {
       flushCommit()
-      if (indexRef.current <= 0) return
-      indexRef.current -= 1
-      await restore(indexRef.current)
+      if (indexRef.current > 0) {
+        indexRef.current -= 1
+        await restore(indexRef.current)
+        return
+      }
+      const state = useEditorStore.getState()
+      if (state.pageHistoryCanUndo) await state.undoPageStructure()
     }
 
     const redo = async () => {
       flushCommit()
-      if (indexRef.current >= historyRef.current.length - 1) return
-      indexRef.current += 1
-      await restore(indexRef.current)
+      if (indexRef.current < historyRef.current.length - 1) {
+        indexRef.current += 1
+        await restore(indexRef.current)
+        return
+      }
+      const state = useEditorStore.getState()
+      if (state.pageHistoryCanRedo) await state.redoPageStructure()
     }
 
     setHistory({
@@ -283,17 +329,31 @@ export function FabricCanvas({ design }: Props) {
       }
     }
 
-    const onMoving = (opt: { target?: FabricObject }) => {
+    const onMoving = (opt: { target?: FabricObject; e?: Event }) => {
       if (!opt.target) return
-      snapMoving(opt.target, design.width, design.height)
+      const state = useEditorStore.getState()
+      const pointer = opt.e as MouseEvent | undefined
+      if (!state.snapEnabled || pointer?.altKey) {
+        state.setSnapGuides(null)
+        return
+      }
+      const guides = snapMoving(opt.target, design.width, design.height)
+      state.setSnapGuides(guides)
     }
+    const clearSnapGuides = () => useEditorStore.getState().setSnapGuides(null)
     canvas.on('object:moving', onMoving)
+    canvas.on('object:modified', clearSnapGuides)
+    canvas.on('mouse:up', clearSnapGuides)
     window.addEventListener('keydown', onKey)
 
     return () => {
       disposed = true
       if (commitTimer.current != null) window.clearTimeout(commitTimer.current)
       window.removeEventListener('keydown', onKey)
+      canvas.off('object:moving', onMoving)
+      canvas.off('object:modified', clearSnapGuides)
+      canvas.off('mouse:up', clearSnapGuides)
+      useEditorStore.getState().setSnapGuides(null)
       setHistory(null)
       setSelection(null)
       canvas.dispose()
@@ -324,15 +384,18 @@ export function FabricCanvas({ design }: Props) {
       const id = crypto.randomUUID()
 
       if (tool === 'text') {
-        const text = new FabricText('Double-click to edit', {
+        const text = new Textbox('Double-click to edit', {
           left: pointer.x,
           top: pointer.y,
           originX: 'left',
           originY: 'top',
+          width: 420,
           fontSize: 48,
           fill: '#111827',
           fontFamily: FONT_SANS,
           fontWeight: 700,
+          lineHeight: 1.16,
+          charSpacing: 0,
           ocId: id,
           ocType: 'text',
           ocRole: 'auto',
@@ -409,24 +472,69 @@ export function FabricCanvas({ design }: Props) {
   )
 }
 
-export async function addImageFromFile(file: File) {
-  const canvas = useEditorStore.getState().canvas
-  if (!canvas) return
-  const dataUrl = await readFileAsDataUrl(file)
-  const img = await FabricImage.fromURL(dataUrl)
-  const logical = useEditorStore.getState().document?.width ?? canvas.getWidth()
-  const maxW = logical * 0.5
-  if ((img.width ?? 0) > maxW) img.scaleToWidth(maxW)
-  img.set({
-    left: logical * 0.25,
-    top: 80,
-    ocId: crypto.randomUUID(),
-    ocType: 'image',
-    ocRole: 'media',
-  })
-  canvas.add(img)
-  canvas.setActiveObject(img)
-  canvas.requestRenderAll()
+export type AddImageResult =
+  | { ok: true }
+  | { ok: false; message: string }
+
+export async function addImageFromFile(file: File): Promise<AddImageResult> {
+  try {
+    const canvas = useEditorStore.getState().canvas
+    if (!canvas) {
+      return { ok: false, message: 'The canvas is still loading. Try adding the image again in a moment.' }
+    }
+
+    if (!file.type.startsWith('image/')) {
+      return { ok: false, message: 'That file isn’t an image. Choose a PNG, JPG, or WebP file.' }
+    }
+
+    const record = await putAsset(file)
+    const objectUrl = await getAssetObjectUrl(record.id)
+    if (!objectUrl) {
+      return { ok: false, message: 'Couldn’t read that image. Try another PNG or JPG.' }
+    }
+
+    const img = await FabricImage.fromURL(objectUrl, { crossOrigin: 'anonymous' })
+    const logical = useEditorStore.getState().document?.width ?? canvas.getWidth()
+    const maxW = logical * 0.5
+    const naturalWidth = Math.max(1, record.width)
+    const naturalHeight = Math.max(1, record.height)
+    const frameWidth = naturalWidth > maxW ? maxW : naturalWidth
+    const frameHeight = frameWidth * (naturalHeight / naturalWidth)
+    const crop = fullImageCrop(naturalWidth, naturalHeight)
+    const fitScaleX = frameWidth / crop.width
+    const fitScaleY = frameHeight / crop.height
+
+    img.set({
+      left: logical * 0.25,
+      top: 80,
+      originX: 'center',
+      originY: 'center',
+      cropX: 0,
+      cropY: 0,
+      width: crop.width,
+      height: crop.height,
+      scaleX: fitScaleX,
+      scaleY: fitScaleY,
+      ocId: crypto.randomUUID(),
+      ocType: 'image',
+      ocRole: 'media',
+      ocAssetId: record.id,
+      ocNaturalWidth: naturalWidth,
+      ocNaturalHeight: naturalHeight,
+      ocFit: 'contain',
+      ocFrameWidth: frameWidth,
+      ocFrameHeight: frameHeight,
+      ocMissingAsset: false,
+      ocLegacySrc: '',
+    })
+    canvas.add(img)
+    canvas.setActiveObject(img)
+    canvas.requestRenderAll()
+    useEditorStore.getState().history?.commit()
+    return { ok: true }
+  } catch {
+    return { ok: false, message: 'Couldn’t add that image. Try another file.' }
+  }
 }
 
 export function setCanvasBackground(color: string) {
@@ -434,13 +542,4 @@ export function setCanvasBackground(color: string) {
   if (!canvas) return
   applyBackground(canvas, color)
   useEditorStore.getState().history?.commit()
-}
-
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
-    reader.onerror = () => reject(reader.error)
-    reader.readAsDataURL(file)
-  })
 }

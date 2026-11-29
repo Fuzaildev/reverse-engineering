@@ -1,12 +1,24 @@
+import { useRef } from 'react'
 import {
   applyBlendMode,
   applyShadow,
   applyStroke,
   setObjectTransform,
 } from '../lib/advancedEdit'
-import { applyDocumentTheme, patchActive } from '../lib/commands'
+import {
+  applyDocumentTheme,
+  applyTextStylePreset,
+  panActiveImageCrop,
+  patchActive,
+  relinkActiveImageFromFile,
+  resetActiveImageCrop,
+  setActiveImageCropInsets,
+  setActiveImageFit,
+  setActiveImageFrameSize,
+} from '../lib/commands'
 import { ROLE_OPTIONS } from '../lib/compositionLab'
-import type { BlendMode, LayerRole } from '../lib/designSchema'
+import type { BlendMode, ImageFit, LayerRole } from '../lib/designSchema'
+import { TEXT_STYLE_PRESETS } from '../lib/designSchema'
 import { FONT_CHOICES, fontLabel, matchFontChoice } from '../lib/fonts'
 import { rewriteCopy, type WriteAction } from '../lib/promptDesign'
 import { useEditorStore } from '../store/editorStore'
@@ -42,6 +54,8 @@ const BLENDS: BlendMode[] = [
 
 export function Inspector() {
   const selection = useEditorStore((s) => s.selection)
+  const relinkInputRef = useRef<HTMLInputElement>(null)
+
   if (!selection) {
     return (
       <section className="inspector">
@@ -54,8 +68,34 @@ export function Inspector() {
 
   const single = selection.count === 1
   const isText = single && selection.type === 'text'
+  const isImage = single && selection.type === 'image'
   const multiText = !single && selection.type === 'selection' && Boolean(selection.text)
   const shadow = selection.shadow ?? { color: 'rgba(0,0,0,0.35)', blur: 0, offsetX: 0, offsetY: 0 }
+
+  const cropInsets = isImage
+    ? {
+        left: selection.naturalWidth
+          ? selection.cropX / selection.naturalWidth
+          : 0,
+        top: selection.naturalHeight
+          ? selection.cropY / selection.naturalHeight
+          : 0,
+        right: selection.naturalWidth
+          ? Math.max(
+              0,
+              (selection.naturalWidth - selection.cropX - selection.cropWidth) /
+                selection.naturalWidth,
+            )
+          : 0,
+        bottom: selection.naturalHeight
+          ? Math.max(
+              0,
+              (selection.naturalHeight - selection.cropY - selection.cropHeight) /
+                selection.naturalHeight,
+            )
+          : 0,
+      }
+    : { left: 0, top: 0, right: 0, bottom: 0 }
 
   return (
     <section className="inspector">
@@ -166,6 +206,61 @@ export function Inspector() {
               ))}
             </div>
           </div>
+          <div className="text-style-presets" role="group" aria-label="Text styles">
+            {TEXT_STYLE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className="text-style-preset"
+                onClick={() => applyTextStylePreset(preset.id)}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          <div className="text-format-row" role="group" aria-label="Text format">
+            <button
+              type="button"
+              className={
+                Number(selection.fontWeight) >= 600 || selection.fontWeight === 'bold'
+                  ? 'is-active'
+                  : undefined
+              }
+              aria-pressed={
+                Number(selection.fontWeight) >= 600 || selection.fontWeight === 'bold'
+              }
+              onClick={() =>
+                patchActive({
+                  fontWeight:
+                    Number(selection.fontWeight) >= 600 || selection.fontWeight === 'bold'
+                      ? 400
+                      : 700,
+                })
+              }
+            >
+              B
+            </button>
+            <button
+              type="button"
+              className={selection.fontStyle === 'italic' ? 'is-active' : undefined}
+              aria-pressed={selection.fontStyle === 'italic'}
+              onClick={() =>
+                patchActive({
+                  fontStyle: selection.fontStyle === 'italic' ? 'normal' : 'italic',
+                })
+              }
+            >
+              I
+            </button>
+            <button
+              type="button"
+              className={selection.underline ? 'is-active' : undefined}
+              aria-pressed={selection.underline}
+              onClick={() => patchActive({ underline: !selection.underline })}
+            >
+              U
+            </button>
+          </div>
           <label>
             Size
             <input
@@ -174,6 +269,38 @@ export function Inspector() {
               max={400}
               value={Math.round(selection.fontSize)}
               onChange={(e) => patchActive({ fontSize: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Box width
+            <input
+              type="number"
+              min={40}
+              max={4000}
+              value={Math.round(selection.boxWidth || selection.width)}
+              onChange={(e) => patchActive({ boxWidth: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Line height
+            <input
+              type="number"
+              min={0.8}
+              max={3}
+              step={0.05}
+              value={Number(selection.lineHeight.toFixed(2))}
+              onChange={(e) => patchActive({ lineHeight: Number(e.target.value) })}
+            />
+          </label>
+          <label>
+            Letter spacing
+            <input
+              type="number"
+              min={-200}
+              max={800}
+              step={10}
+              value={Math.round(selection.charSpacing)}
+              onChange={(e) => patchActive({ charSpacing: Number(e.target.value) })}
             />
           </label>
           <label>
@@ -216,6 +343,166 @@ export function Inspector() {
           />
         </label>
       )}
+      {isImage ? (
+        <div className="effects-block">
+          <span className="magic-write-label">Image</span>
+          {selection.missingAsset ? (
+            <p className="muted" style={{ fontSize: '0.72rem', margin: '0 0 0.55rem' }}>
+              Missing asset — relink a file to restore media. Crop settings are preserved.
+            </p>
+          ) : (
+            <p className="muted" style={{ fontSize: '0.72rem', margin: '0 0 0.55rem' }}>
+              {Math.round(selection.naturalWidth)}×{Math.round(selection.naturalHeight)}px source
+              {selection.assetId ? ' · stored locally' : ''}
+            </p>
+          )}
+          <div className="inspector-grid-2">
+            <label>
+              Frame W
+              <input
+                type="number"
+                min={8}
+                value={Math.round(selection.frameWidth || selection.width)}
+                onChange={(e) =>
+                  setActiveImageFrameSize(
+                    Number(e.target.value),
+                    selection.frameHeight || selection.height,
+                  )
+                }
+              />
+            </label>
+            <label>
+              Frame H
+              <input
+                type="number"
+                min={8}
+                value={Math.round(selection.frameHeight || selection.height)}
+                onChange={(e) =>
+                  setActiveImageFrameSize(
+                    selection.frameWidth || selection.width,
+                    Number(e.target.value),
+                  )
+                }
+              />
+            </label>
+          </div>
+          <div className="crop-pan-row" role="group" aria-label="Pan crop">
+            <span className="magic-write-label">Focal pan</span>
+            <button type="button" onClick={() => panActiveImageCrop(0, -0.04)}>
+              ↑
+            </button>
+            <div className="crop-pan-mid">
+              <button type="button" onClick={() => panActiveImageCrop(-0.04, 0)}>
+                ←
+              </button>
+              <button type="button" onClick={() => panActiveImageCrop(0.04, 0)}>
+                →
+              </button>
+            </div>
+            <button type="button" onClick={() => panActiveImageCrop(0, 0.04)}>
+              ↓
+            </button>
+          </div>
+          <label>
+            Fit
+            <select
+              value={selection.imageFit}
+              onChange={(e) => setActiveImageFit(e.target.value as ImageFit)}
+            >
+              <option value="contain">Contain</option>
+              <option value="cover">Cover</option>
+              <option value="stretch">Stretch</option>
+            </select>
+          </label>
+          <label>
+            Crop top
+            <input
+              type="range"
+              min={0}
+              max={0.45}
+              step={0.01}
+              value={cropInsets.top}
+              onChange={(e) =>
+                setActiveImageCropInsets({
+                  ...cropInsets,
+                  top: Number(e.target.value),
+                })
+              }
+            />
+          </label>
+          <label>
+            Crop bottom
+            <input
+              type="range"
+              min={0}
+              max={0.45}
+              step={0.01}
+              value={cropInsets.bottom}
+              onChange={(e) =>
+                setActiveImageCropInsets({
+                  ...cropInsets,
+                  bottom: Number(e.target.value),
+                })
+              }
+            />
+          </label>
+          <label>
+            Crop left
+            <input
+              type="range"
+              min={0}
+              max={0.45}
+              step={0.01}
+              value={cropInsets.left}
+              onChange={(e) =>
+                setActiveImageCropInsets({
+                  ...cropInsets,
+                  left: Number(e.target.value),
+                })
+              }
+            />
+          </label>
+          <label>
+            Crop right
+            <input
+              type="range"
+              min={0}
+              max={0.45}
+              step={0.01}
+              value={cropInsets.right}
+              onChange={(e) =>
+                setActiveImageCropInsets({
+                  ...cropInsets,
+                  right: Number(e.target.value),
+                })
+              }
+            />
+          </label>
+          <div className="magic-write-row">
+            <button type="button" className="magic-write-btn" onClick={() => resetActiveImageCrop()}>
+              Reset crop
+            </button>
+            <button
+              type="button"
+              className="magic-write-btn"
+              onClick={() => relinkInputRef.current?.click()}
+            >
+              {selection.missingAsset ? 'Relink image' : 'Replace image'}
+            </button>
+          </div>
+          <input
+            ref={relinkInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              if (file) void relinkActiveImageFromFile(file)
+              e.target.value = ''
+            }}
+          />
+        </div>
+      ) : null}
       <label>
         Opacity
         <input

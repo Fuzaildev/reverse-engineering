@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { DesignPreview } from './DesignPreview'
+import { InlineNotice } from './UiNotice'
 import {
   EXAMPLE_PROMPTS,
   MOOD_OPTIONS,
@@ -10,6 +11,17 @@ import {
 import { PRESETS, type PresetId } from '../lib/presets'
 
 type FormatFilter = PresetId | 'all'
+
+const MIN_WORDS = 3
+
+const PROMPT_EXAMPLES: { label: string; prompt: (typeof EXAMPLE_PROMPTS)[number] }[] = [
+  { label: 'Spring menu', prompt: EXAMPLE_PROMPTS[0] },
+  { label: 'Figma tutorial', prompt: EXAMPLE_PROMPTS[1] },
+  { label: 'Quiet quote', prompt: EXAMPLE_PROMPTS[2] },
+  { label: 'Tool launch', prompt: EXAMPLE_PROMPTS[3] },
+  { label: 'Archive sale', prompt: EXAMPLE_PROMPTS[4] },
+  { label: 'Issue twelve', prompt: EXAMPLE_PROMPTS[5] },
+]
 
 interface PromptStudioProps {
   onOpen: (generated: GeneratedDesign) => void | Promise<void>
@@ -26,44 +38,55 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
   const [results, setResults] = useState<GeneratedDesign[]>([])
   const [intentLabel, setIntentLabel] = useState('')
 
-  const wordCount = useMemo(
-    () => prompt.trim().split(/\s+/).filter(Boolean).length,
-    [prompt],
-  )
-
   const generate = async (nextPrompt = prompt) => {
     const trimmed = nextPrompt.trim()
-    if (trimmed.split(/\s+/).filter(Boolean).length < 3) {
-      setError('Use at least 3 words so the generator can pick a format and rewrite the layout.')
+    if (trimmed.split(/\s+/).filter(Boolean).length < MIN_WORDS) {
+      setError(
+        `Type at least ${MIN_WORDS} words so we can pick a size and rewrite the layout — for example: spring coffee menu launch.`,
+      )
       return
     }
     setBusy(true)
     setError(null)
-    // Brief delay so the UI feels like a generation pass.
     await new Promise((resolve) => setTimeout(resolve, 280))
-    const { intent, results: next } = generateDesignsFromPrompt(trimmed, {
-      presetId: format,
-      mood,
-      limit: compact ? 4 : 6,
-    })
-    setResults(next)
-    setIntentLabel(
-      `${PRESETS.find((p) => p.id === intent.presetId)?.label ?? intent.presetId} · ${
-        intent.category === 'all' ? 'mixed uses' : intent.category
-      }${intent.mood !== 'auto' ? ` · ${intent.mood}` : ''}`,
-    )
-    setBusy(false)
+    try {
+      const { intent, results: next } = generateDesignsFromPrompt(trimmed, {
+        presetId: format,
+        mood,
+        limit: compact ? 50 : 60,
+      })
+      setResults(next)
+      const presetLabel = PRESETS.find((p) => p.id === intent.presetId)?.label ?? intent.presetId
+      setIntentLabel(
+        `${intent.title} · ${presetLabel}${intent.mood !== 'auto' ? ` · ${intent.mood}` : ''}`,
+      )
+      if (next.length === 0) {
+        setError('No layouts matched that prompt. Try a clearer description or a different size.')
+      }
+    } catch {
+      setError('Something went wrong while generating. Try again in a moment.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const openResult = async (item: GeneratedDesign) => {
+    try {
+      await onOpen(item)
+    } catch {
+      setError('Couldn’t open that layout in this browser. Free some storage space, then try again.')
+    }
   }
 
   return (
     <section className={`prompt-studio${compact ? ' is-compact' : ''}`}>
       <div className="prompt-studio-head">
         <div>
-          <p className="landing-kicker">Magic layout</p>
-          <h2>{compact ? 'Describe a design' : 'Write a prompt. Get layouts.'}</h2>
+          <p className="landing-kicker">Prompt Studio</p>
+          <h2>{compact ? 'Describe a design' : 'Start from a prompt'}</h2>
           <p className="prompt-studio-lede">
-            Local Magic Design: your words pick a format, theme, and copy, then reshape ready
-            templates you can open and edit.
+            Describe what you need. Reverse reads the brief on this device and returns finished
+            layouts — use one as it is, or open it and edit every layer.
           </p>
         </div>
       </div>
@@ -76,21 +99,30 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
         }}
       >
         <label className="prompt-studio-field">
-          <span className="sr-only">Design prompt</span>
+          <span className="prompt-studio-label">What should this say?</span>
           <textarea
             rows={compact ? 2 : 3}
             value={prompt}
-            placeholder="Use 5+ words — e.g. Instagram post announcing a spring coffee menu launch"
-            onChange={(event) => setPrompt(event.target.value)}
+            placeholder="A spring coffee menu, launching this week"
+            aria-invalid={Boolean(error)}
+            aria-describedby={error ? 'prompt-studio-error' : undefined}
+            onChange={(event) => {
+              setPrompt(event.target.value)
+              if (error) setError(null)
+            }}
           />
-          <span className="prompt-studio-count">{wordCount} words</span>
         </label>
 
         <div className="prompt-studio-controls">
-          <div className="filter-row" role="group" aria-label="Format">
+          <div className="prompt-studio-control">
+            <span className="prompt-studio-control-label" id="prompt-size-label">
+              Size
+            </span>
+          <div className="filter-row" role="group" aria-labelledby="prompt-size-label">
             <button
               type="button"
               className={format === 'all' ? 'filter active' : 'filter'}
+              aria-pressed={format === 'all'}
               onClick={() => setFormat('all')}
             >
               Auto size
@@ -100,23 +132,31 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
                 key={preset.id}
                 type="button"
                 className={format === preset.id ? 'filter active' : 'filter'}
+                aria-pressed={format === preset.id}
                 onClick={() => setFormat(preset.id)}
               >
                 {preset.label.replace('Instagram ', '').replace('YouTube ', '').replace('X / Twitter ', 'X ')}
               </button>
             ))}
           </div>
-          <div className="filter-row" role="group" aria-label="Mood">
+          </div>
+          <div className="prompt-studio-control">
+            <span className="prompt-studio-control-label" id="prompt-mood-label">
+              Mood
+            </span>
+          <div className="filter-row" role="group" aria-labelledby="prompt-mood-label">
             {MOOD_OPTIONS.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 className={mood === option.id ? 'filter active' : 'filter'}
+                aria-pressed={mood === option.id}
                 onClick={() => setMood(option.id)}
               >
                 {option.label}
               </button>
             ))}
+          </div>
           </div>
         </div>
 
@@ -138,27 +178,31 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
       </form>
 
       <div className="prompt-examples" aria-label="Example prompts">
-        {EXAMPLE_PROMPTS.map((example) => (
+        {PROMPT_EXAMPLES.map((example) => (
           <button
-            key={example}
+            key={example.prompt}
             type="button"
             className="prompt-example"
             onClick={() => {
-              setPrompt(example)
-              void generate(example)
+              setPrompt(example.prompt)
+              void generate(example.prompt)
             }}
           >
-            {example}
+            {example.label}
           </button>
         ))}
       </div>
 
-      {error ? <p className="prompt-studio-error">{error}</p> : null}
+      {error ? (
+        <InlineNotice tone="error" className="prompt-studio-error">
+          <span id="prompt-studio-error">{error}</span>
+        </InlineNotice>
+      ) : null}
 
       {results.length > 0 ? (
         <div className="prompt-results">
           <div className="prompt-results-head">
-            <strong>{results.length} layouts</strong>
+            <strong>{results.length} finished layouts</strong>
             <span>{intentLabel}</span>
           </div>
           <div className="prompt-results-grid">
@@ -167,7 +211,7 @@ export function PromptStudio({ onOpen, compact = false, initialPrompt = '' }: Pr
                 key={item.id}
                 type="button"
                 className="prompt-result-card"
-                onClick={() => void onOpen(item)}
+                onClick={() => void openResult(item)}
               >
                 <div className="prompt-result-visual">
                   <DesignPreview

@@ -1,5 +1,5 @@
 {
-  "name": "reverse-engineered",
+  "name": "reverse",
   "private": true,
   "version": "0.0.0",
   "type": "module",
@@ -7,7 +7,15 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "test:transform-baselines": "vitest run src/lib/transformRegression.test.ts",
+    "test:transform-screenshots": "playwright test e2e/transform-regression.spec.ts",
+    "test:transform-screenshots:update": "playwright test e2e/transform-regression.spec.ts --update-snapshots",
+    "ci": "npm run lint && npm run test && npm run build"
   },
   "dependencies": {
     "fabric": "^7.4.0",
@@ -18,12 +26,16 @@
     "zustand": "^5.0.16"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.2",
+    "@vitest/coverage-v8": "^5.1.1",
+    "happy-dom": "^21.0.4",
     "oxlint": "^1.89.0",
     "typescript": "~7.0.2",
-    "vite": "^8.3.5"
+    "vite": "^8.3.5",
+    "vitest": "^5.1.1"
   }
 }

@@ -1,5 +1,5 @@
-import type { DesignObject } from '../lib/designSchema'
-import type { TemplateCategory } from '../lib/designSchema'
+import type { DesignObject, TemplateCategory } from '../lib/designSchema'
+import { TRANSFORM_DEFAULTS } from '../lib/designSchema'
 import { FONT_DISPLAY, FONT_SANS, FONT_SERIF } from '../lib/fonts'
 import type { PresetId } from '../lib/presets'
 
@@ -13,6 +13,7 @@ export type TemplateSpec = {
   summary: string
   presetId: PresetId
   background: string
+  keywords?: string[]
   build: (w: number, h: number) => DesignObject[]
 }
 
@@ -31,6 +32,7 @@ function rect(
     type: 'rect',
     left: cx,
     top: cy,
+    ...TRANSFORM_DEFAULTS,
     width,
     height,
     fill,
@@ -48,7 +50,7 @@ function circle(
   fill: string,
   opacity = 1,
 ): DesignObject {
-  return { id, type: 'circle', left: cx, top: cy, radius, fill, opacity }
+  return { id, type: 'circle', left: cx, top: cy, ...TRANSFORM_DEFAULTS, radius, fill, opacity }
 }
 
 function text(
@@ -70,6 +72,7 @@ function text(
     type: 'text',
     left: x,
     top: y,
+    ...TRANSFORM_DEFAULTS,
     text: value,
     fontSize,
     fill,

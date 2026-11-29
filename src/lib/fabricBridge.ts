@@ -1,4 +1,5 @@
 import {
+  ActiveSelection,
   Canvas,
   Circle,
   Ellipse,
@@ -8,19 +9,43 @@ import {
   Group,
   Rect,
   Shadow,
-  util,
+  Textbox,
 } from 'fabric'
-import type { BlendMode, DesignDocument, DesignObject, LayerShadow } from './designSchema'
+import type {
+  BlendMode,
+  DesignDocument,
+  DesignObject,
+  ImageFit,
+  ImageObject,
+  LayerShadow,
+} from './designSchema'
+import { TRANSFORM_DEFAULTS, fullImageCrop, isImageFit } from './designSchema'
+import { writeActiveSurface } from './designPages'
+import { clampImageCrop, getAssetObjectUrl } from './assets'
+import { mapWithConcurrency } from './asyncPool'
 import { FONT_SANS } from './fonts'
 
-FabricObject.customProperties = ['ocId', 'ocType', 'ocLocked', 'ocRole', 'ocName']
+/** Cap parallel object loads so image-heavy designs do not saturate the tab. */
+const CANVAS_OBJECT_LOAD_CONCURRENCY = 8
 
-function uid(): string {
+FabricObject.customProperties = [
+  'ocId',
+  'ocType',
+  'ocLocked',
+  'ocRole',
+  'ocName',
+  'ocAssetId',
+  'ocNaturalWidth',
+  'ocNaturalHeight',
+  'ocFit',
+  'ocFrameWidth',
+  'ocFrameHeight',
+  'ocMissingAsset',
+  'ocLegacySrc',
+]
+
+function createObjectId(): string {
   return crypto.randomUUID()
-}
-
-function isFabricObject(value: object): value is FabricObject {
-  return 'set' in value && 'canvas' in value
 }
 
 export function applyBackground(canvas: Canvas, color: string) {
@@ -55,49 +80,93 @@ export function applyLock(obj: FabricObject, locked: boolean) {
 export async function hydrateCanvas(
   canvas: Canvas,
   doc: DesignDocument,
-): Promise<void> {
+): Promise<{ loaded: number; failed: number }> {
   canvas.clear()
   canvas.setDimensions({ width: doc.width, height: doc.height })
   applyBackground(canvas, doc.background)
 
-  const created = await Promise.all(
-    doc.objects.map((obj) => designObjectToFabric(obj)),
+  const created = await mapWithConcurrency(
+    doc.objects,
+    CANVAS_OBJECT_LOAD_CONCURRENCY,
+    (designObject) => designObjectToFabric(designObject),
   )
-  for (const fabricObj of created) {
-    if (fabricObj) canvas.add(fabricObj)
+
+  let loaded = 0
+  let failed = 0
+  for (let i = 0; i < created.length; i += 1) {
+    const fabricObj = created[i]
+    if (fabricObj) {
+      canvas.add(fabricObj)
+      loaded += 1
+    } else {
+      failed += 1
+      const source = doc.objects[i]
+      console.warn('Unsupported or failed object skipped during hydrate', {
+        id: source?.id,
+        type: source?.type,
+      })
+    }
   }
   canvas.requestRenderAll()
+  return { loaded, failed }
+}
+
+function fabricTransformFromNode(designObject: DesignObject) {
+  return {
+    left: designObject.left,
+    top: designObject.top,
+    angle: designObject.angle ?? TRANSFORM_DEFAULTS.angle,
+    scaleX: designObject.scaleX ?? TRANSFORM_DEFAULTS.scaleX,
+    scaleY: designObject.scaleY ?? TRANSFORM_DEFAULTS.scaleY,
+    flipX: designObject.flipX ?? TRANSFORM_DEFAULTS.flipX,
+    flipY: designObject.flipY ?? TRANSFORM_DEFAULTS.flipY,
+    opacity: designObject.opacity ?? 1,
+    visible: designObject.visible !== false,
+  }
 }
 
 export async function designObjectToFabric(
   obj: DesignObject,
 ): Promise<FabricObject | null> {
   if (obj.type === 'group') {
-    try {
-      const [enlivened] = await util.enlivenObjects([obj.snapshot])
-      if (!enlivened || !isFabricObject(enlivened)) return null
-      enlivened.set({
-        ocId: obj.id,
-        ocType: 'group',
-        ocRole: obj.role ?? 'auto',
-        ocName: obj.name ?? '',
-        visible: obj.visible !== false,
-        globalCompositeOperation: obj.blendMode ?? 'source-over',
+    const childObjects = await mapWithConcurrency(
+      obj.children,
+      CANVAS_OBJECT_LOAD_CONCURRENCY,
+      (child) => designObjectToFabric(child),
+    )
+    const fabricChildren = childObjects.filter((child): child is FabricObject => Boolean(child))
+    if (fabricChildren.length !== obj.children.length) {
+      console.warn('Group hydrate skipped unsupported child nodes', {
+        groupId: obj.id,
+        expected: obj.children.length,
+        loaded: fabricChildren.length,
       })
-      applyEffects(enlivened, obj)
-      applyLock(enlivened, Boolean(obj.locked))
-      return enlivened
-    } catch {
+    }
+    if (fabricChildren.length === 0) {
+      console.warn('Group has no loadable children; refusing empty placeholder', { groupId: obj.id })
       return null
     }
+    const group = new Group(fabricChildren, {
+      ...fabricTransformFromNode(obj),
+      originX: 'center',
+      originY: 'center',
+      globalCompositeOperation: obj.blendMode ?? 'source-over',
+      stroke: obj.stroke,
+      strokeWidth: obj.strokeWidth ?? 0,
+    })
+    group.set({
+      ocId: obj.id,
+      ocType: 'group',
+      ocRole: obj.role ?? 'auto',
+      ocName: obj.name ?? '',
+    })
+    applyEffects(group, obj)
+    applyLock(group, Boolean(obj.locked))
+    return group
   }
 
   const common = {
-    left: obj.left,
-    top: obj.top,
-    angle: obj.angle ?? 0,
-    opacity: obj.opacity ?? 1,
-    visible: obj.visible !== false,
+    ...fabricTransformFromNode(obj),
     ocId: obj.id,
     ocType: obj.type,
     ocRole: obj.role ?? 'auto',
@@ -112,15 +181,27 @@ export async function designObjectToFabric(
   switch (obj.type) {
     case 'text': {
       const align = obj.textAlign ?? 'left'
-      fabricObj = new FabricText(obj.text, {
+      const fontSize = obj.fontSize
+      const boxWidth = Math.max(
+        40,
+        obj.boxWidth ??
+          Math.min(720, Math.max(120, Math.ceil(obj.text.length * fontSize * 0.55))),
+      )
+      fabricObj = new Textbox(obj.text, {
         ...common,
         originX: align === 'center' ? 'center' : align === 'right' ? 'right' : 'left',
         originY: 'top',
-        fontSize: obj.fontSize,
+        width: boxWidth,
+        fontSize,
         fontFamily: obj.fontFamily ?? FONT_SANS,
         fontWeight: obj.fontWeight ?? 'normal',
+        fontStyle: obj.fontStyle ?? 'normal',
+        underline: obj.underline === true,
+        lineHeight: obj.lineHeight ?? 1.16,
+        charSpacing: obj.charSpacing ?? 0,
         fill: obj.fill,
         textAlign: align,
+        splitByGrapheme: false,
       })
       break
     }
@@ -156,21 +237,7 @@ export async function designObjectToFabric(
       })
       break
     case 'image': {
-      try {
-        const img = await FabricImage.fromURL(obj.src, {
-          crossOrigin: 'anonymous',
-        })
-        img.set({
-          ...common,
-          originX: 'center',
-          originY: 'center',
-          scaleX: obj.scaleX ?? 1,
-          scaleY: obj.scaleY ?? 1,
-        })
-        fabricObj = img
-      } catch {
-        return null
-      }
+      fabricObj = await hydrateImageObject(obj, common)
       break
     }
     default:
@@ -200,8 +267,231 @@ function applyEffects(fabricObj: FabricObject, obj: DesignObject) {
   }
 }
 
-function readShadow(obj: FabricObject): LayerShadow | null {
-  const shadow = obj.shadow as Shadow | null | undefined
+function fitScaleForCrop(
+  fit: ImageFit,
+  frameWidth: number,
+  frameHeight: number,
+  cropWidth: number,
+  cropHeight: number,
+): { scaleX: number; scaleY: number } {
+  const safeCropW = Math.max(1, cropWidth)
+  const safeCropH = Math.max(1, cropHeight)
+  const safeFrameW = Math.max(1, frameWidth)
+  const safeFrameH = Math.max(1, frameHeight)
+  if (fit === 'stretch') {
+    return { scaleX: safeFrameW / safeCropW, scaleY: safeFrameH / safeCropH }
+  }
+  const contain = Math.min(safeFrameW / safeCropW, safeFrameH / safeCropH)
+  const cover = Math.max(safeFrameW / safeCropW, safeFrameH / safeCropH)
+  const uniform = fit === 'cover' ? cover : contain
+  return { scaleX: uniform, scaleY: uniform }
+}
+
+function applyImageCropAndFit(image: FabricImage, designImage: ImageObject) {
+  const crop = clampImageCrop(
+    designImage.crop,
+    designImage.naturalWidth,
+    designImage.naturalHeight,
+  )
+  const fit = designImage.fit
+  const fitScale = fitScaleForCrop(
+    fit,
+    designImage.width,
+    designImage.height,
+    crop.width,
+    crop.height,
+  )
+
+  image.set({
+    cropX: crop.x,
+    cropY: crop.y,
+    width: crop.width,
+    height: crop.height,
+    scaleX: fitScale.scaleX * (designImage.scaleX ?? 1),
+    scaleY: fitScale.scaleY * (designImage.scaleY ?? 1),
+  })
+
+  if (fit === 'cover') {
+    image.clipPath = new Rect({
+      left: 0,
+      top: 0,
+      width: designImage.width,
+      height: designImage.height,
+      originX: 'center',
+      originY: 'center',
+      absolutePositioned: false,
+    })
+  } else {
+    image.clipPath = undefined
+  }
+}
+
+async function createMissingImagePlaceholder(
+  designImage: ImageObject,
+  common: Record<string, unknown>,
+): Promise<FabricImage> {
+  const canvasEl = document.createElement('canvas')
+  const pixelW = Math.max(8, Math.round(designImage.width))
+  const pixelH = Math.max(8, Math.round(designImage.height))
+  canvasEl.width = pixelW
+  canvasEl.height = pixelH
+  const ctx = canvasEl.getContext('2d')
+  if (ctx) {
+    ctx.fillStyle = '#cfc8bc'
+    ctx.fillRect(0, 0, pixelW, pixelH)
+    ctx.strokeStyle = '#8a857c'
+    ctx.lineWidth = 2
+    ctx.strokeRect(1, 1, pixelW - 2, pixelH - 2)
+    ctx.fillStyle = '#5c574f'
+    ctx.font = `${Math.max(12, Math.round(Math.min(pixelW, pixelH) * 0.08))}px sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('Missing image', pixelW / 2, pixelH / 2)
+  }
+  const placeholder = await FabricImage.fromURL(canvasEl.toDataURL('image/png'))
+  placeholder.set({
+    ...common,
+    originX: 'center',
+    originY: 'center',
+    ocAssetId: designImage.assetId,
+    ocNaturalWidth: designImage.naturalWidth,
+    ocNaturalHeight: designImage.naturalHeight,
+    ocFit: designImage.fit,
+    ocFrameWidth: designImage.width,
+    ocFrameHeight: designImage.height,
+    ocMissingAsset: true,
+    ocLegacySrc: designImage.legacySrc ?? '',
+    scaleX: designImage.scaleX ?? 1,
+    scaleY: designImage.scaleY ?? 1,
+  })
+  return placeholder
+}
+
+async function resolveImageSourceUrl(designImage: ImageObject): Promise<string | null> {
+  if (designImage.assetId) {
+    const url = await getAssetObjectUrl(designImage.assetId)
+    if (url) return url
+  }
+  if (designImage.legacySrc) return designImage.legacySrc
+  return null
+}
+
+async function hydrateImageObject(
+  designImage: ImageObject,
+  common: Record<string, unknown>,
+): Promise<FabricObject | null> {
+  try {
+    const sourceUrl = await resolveImageSourceUrl(designImage)
+    if (!sourceUrl) {
+      return createMissingImagePlaceholder(designImage, common)
+    }
+
+    const image = await FabricImage.fromURL(sourceUrl, { crossOrigin: 'anonymous' })
+    const naturalWidth =
+      designImage.naturalWidth > 0
+        ? designImage.naturalWidth
+        : Math.max(1, image.width ?? 1)
+    const naturalHeight =
+      designImage.naturalHeight > 0
+        ? designImage.naturalHeight
+        : Math.max(1, image.height ?? 1)
+    const normalized: ImageObject = {
+      ...designImage,
+      naturalWidth,
+      naturalHeight,
+      crop:
+        designImage.crop.width > 0 && designImage.crop.height > 0
+          ? clampImageCrop(designImage.crop, naturalWidth, naturalHeight)
+          : fullImageCrop(naturalWidth, naturalHeight),
+      width: designImage.width > 0 ? designImage.width : naturalWidth,
+      height: designImage.height > 0 ? designImage.height : naturalHeight,
+    }
+
+    image.set({
+      ...common,
+      originX: 'center',
+      originY: 'center',
+      ocAssetId: normalized.assetId,
+      ocNaturalWidth: normalized.naturalWidth,
+      ocNaturalHeight: normalized.naturalHeight,
+      ocFit: normalized.fit,
+      ocFrameWidth: normalized.width,
+      ocFrameHeight: normalized.height,
+      ocMissingAsset: false,
+      ocLegacySrc: normalized.legacySrc ?? '',
+    })
+    applyImageCropAndFit(image, normalized)
+    return image
+  } catch (error) {
+    console.warn('Image hydrate failed; using placeholder', {
+      id: designImage.id,
+      assetId: designImage.assetId,
+      error,
+    })
+    return createMissingImagePlaceholder(designImage, common)
+  }
+}
+
+function serializeImageObject(
+  imageObject: FabricImage,
+  base: Omit<DesignObject, 'type'> & { id: string },
+): ImageObject {
+  const naturalWidth = Math.max(
+    1,
+    Number(imageObject.get('ocNaturalWidth')) || imageObject.width || 1,
+  )
+  const naturalHeight = Math.max(
+    1,
+    Number(imageObject.get('ocNaturalHeight')) || imageObject.height || 1,
+  )
+  const crop = clampImageCrop(
+    {
+      x: imageObject.cropX ?? 0,
+      y: imageObject.cropY ?? 0,
+      width: imageObject.width ?? naturalWidth,
+      height: imageObject.height ?? naturalHeight,
+    },
+    naturalWidth,
+    naturalHeight,
+  )
+  const fitRaw = imageObject.get('ocFit')
+  const fit: ImageFit = isImageFit(fitRaw) ? fitRaw : 'contain'
+  const frameWidth = Math.max(
+    1,
+    Number(imageObject.get('ocFrameWidth')) || crop.width,
+  )
+  const frameHeight = Math.max(
+    1,
+    Number(imageObject.get('ocFrameHeight')) || crop.height,
+  )
+  const fitScale = fitScaleForCrop(fit, frameWidth, frameHeight, crop.width, crop.height)
+  const userScaleX =
+    fitScale.scaleX === 0 ? 1 : (imageObject.scaleX ?? 1) / fitScale.scaleX
+  const userScaleY =
+    fitScale.scaleY === 0 ? 1 : (imageObject.scaleY ?? 1) / fitScale.scaleY
+
+  const assetId = String(imageObject.get('ocAssetId') ?? '')
+  const legacySrc = String(imageObject.get('ocLegacySrc') ?? '')
+  const missing = Boolean(imageObject.get('ocMissingAsset'))
+
+  return {
+    ...base,
+    type: 'image',
+    assetId,
+    naturalWidth,
+    naturalHeight,
+    width: frameWidth,
+    height: frameHeight,
+    fit,
+    crop,
+    scaleX: userScaleX,
+    scaleY: userScaleY,
+    ...(legacySrc && (missing || !assetId) ? { legacySrc } : {}),
+  }
+}
+
+function readLayerShadowFromFabric(fabricObject: FabricObject): LayerShadow | null {
+  const shadow = fabricObject.shadow as Shadow | null | undefined
   if (!shadow) return null
   return {
     color: String(shadow.color ?? 'rgba(0,0,0,0.35)'),
@@ -211,111 +501,130 @@ function readShadow(obj: FabricObject): LayerShadow | null {
   }
 }
 
+function nodeTransformFromFabric(fabricObject: FabricObject) {
+  return {
+    left: fabricObject.left ?? 0,
+    top: fabricObject.top ?? 0,
+    angle: fabricObject.angle ?? 0,
+    // Keep scale separate from base geometry — do not bake into width/radius.
+    scaleX: fabricObject.scaleX ?? 1,
+    scaleY: fabricObject.scaleY ?? 1,
+    flipX: Boolean(fabricObject.flipX),
+    flipY: Boolean(fabricObject.flipY),
+  }
+}
+
 export function fabricToDesignObject(obj: FabricObject): DesignObject | null {
-  if (obj instanceof Group) {
+  if (obj instanceof Group && !(obj instanceof ActiveSelection)) {
+    const children = obj
+      .getObjects()
+      .map((child) => fabricToDesignObject(child))
+      .filter((child): child is DesignObject => child !== null)
+    if (children.length === 0) {
+      console.warn('Refusing to serialize group without children as a rectangle', {
+        id: obj.get('ocId'),
+      })
+      return null
+    }
     return {
-      id: (obj.get('ocId') as string) || uid(),
+      id: (obj.get('ocId') as string) || createObjectId(),
       type: 'group',
-      left: obj.left ?? 0,
-      top: obj.top ?? 0,
-      angle: obj.angle ?? 0,
+      ...nodeTransformFromFabric(obj),
       opacity: obj.opacity ?? 1,
       locked: Boolean(obj.get('ocLocked')),
       visible: obj.visible !== false,
       name: String(obj.get('ocName') ?? ''),
       role: (obj.get('ocRole') as DesignObject['role']) || 'auto',
       blendMode: (obj.globalCompositeOperation as BlendMode) || 'source-over',
-      shadow: readShadow(obj),
-      snapshot: obj.toObject() as unknown as Record<string, unknown>,
+      shadow: readLayerShadowFromFabric(obj),
+      stroke: typeof obj.stroke === 'string' ? obj.stroke : undefined,
+      strokeWidth: obj.strokeWidth ?? 0,
+      children,
     }
   }
 
-  const ocId = (obj.get('ocId') as string) || uid()
-  const ocType = obj.get('ocType') as DesignObject['type'] | undefined
-  const left = obj.left ?? 0
-  const top = obj.top ?? 0
-  const angle = obj.angle ?? 0
-  const opacity = obj.opacity ?? 1
-  const locked = Boolean(obj.get('ocLocked'))
-  const role = (obj.get('ocRole') as DesignObject['role']) || 'auto'
+  const objectId = (obj.get('ocId') as string) || createObjectId()
+  const objectTypeRaw = String(obj.get('ocType') ?? obj.type ?? '')
+  const objectType = objectTypeRaw as DesignObject['type'] | 'textbox' | undefined
+  const transform = nodeTransformFromFabric(obj)
   const base = {
-    id: ocId,
-    left,
-    top,
-    angle,
-    opacity,
-    locked,
-    role,
+    id: objectId,
+    ...transform,
+    opacity: obj.opacity ?? 1,
+    locked: Boolean(obj.get('ocLocked')),
+    role: (obj.get('ocRole') as DesignObject['role']) || 'auto',
     visible: obj.visible !== false,
     name: String(obj.get('ocName') ?? ''),
     blendMode: (obj.globalCompositeOperation as BlendMode) || 'source-over',
-    shadow: readShadow(obj),
+    shadow: readLayerShadowFromFabric(obj),
     stroke: typeof obj.stroke === 'string' ? obj.stroke : undefined,
     strokeWidth: obj.strokeWidth ?? 0,
   }
 
-  if (obj instanceof FabricText || ocType === 'text') {
-    const t = obj as FabricText
+  if (obj instanceof FabricText || objectType === 'text' || objectType === 'textbox') {
+    const textObject = obj as FabricText
+    const isBox = obj instanceof Textbox || objectType === 'textbox'
+    const boxWidth = isBox
+      ? Math.max(40, (obj as Textbox).width ?? 0)
+      : undefined
     return {
       ...base,
       type: 'text',
-      text: t.text ?? '',
-      fontSize: t.fontSize ?? 32,
-      fontFamily: t.fontFamily,
-      fontWeight: t.fontWeight,
-      fill: String(t.fill ?? '#000000'),
-      textAlign: (t.textAlign as 'left' | 'center' | 'right') ?? 'left',
+      text: textObject.text ?? '',
+      fontSize: textObject.fontSize ?? 32,
+      fontFamily: textObject.fontFamily,
+      fontWeight: textObject.fontWeight,
+      fontStyle:
+        textObject.fontStyle === 'italic' || textObject.fontStyle === 'oblique'
+          ? 'italic'
+          : 'normal',
+      underline: Boolean(textObject.underline),
+      boxWidth,
+      lineHeight: textObject.lineHeight,
+      charSpacing: textObject.charSpacing,
+      fill: String(textObject.fill ?? '#000000'),
+      textAlign: (textObject.textAlign as 'left' | 'center' | 'right') ?? 'left',
     }
   }
 
-  if (obj instanceof Rect || ocType === 'rect') {
-    const r = obj as Rect
+  if (obj instanceof Rect || objectType === 'rect') {
+    const rectObject = obj as Rect
     return {
       ...base,
       type: 'rect',
-      width: (r.width ?? 0) * (r.scaleX ?? 1),
-      height: (r.height ?? 0) * (r.scaleY ?? 1),
-      fill: String(r.fill ?? '#cccccc'),
-      rx: r.rx,
-      ry: r.ry,
+      // Unscaled base — scaleX/scaleY live on the transform fields.
+      width: rectObject.width ?? 0,
+      height: rectObject.height ?? 0,
+      fill: String(rectObject.fill ?? '#cccccc'),
+      rx: rectObject.rx,
+      ry: rectObject.ry,
     }
   }
 
-  if (obj instanceof Ellipse || ocType === 'ellipse') {
-    const e = obj as Ellipse
+  if (obj instanceof Ellipse || objectType === 'ellipse') {
+    const ellipseObject = obj as Ellipse
     return {
       ...base,
       type: 'ellipse',
-      rx: (e.rx ?? 0) * (e.scaleX ?? 1),
-      ry: (e.ry ?? 0) * (e.scaleY ?? 1),
-      fill: String(e.fill ?? '#cccccc'),
+      rx: ellipseObject.rx ?? 0,
+      ry: ellipseObject.ry ?? 0,
+      fill: String(ellipseObject.fill ?? '#cccccc'),
     }
   }
 
-  if (obj instanceof Circle || ocType === 'circle') {
-    const c = obj as Circle
+  if (obj instanceof Circle || objectType === 'circle') {
+    const circleObject = obj as Circle
     return {
       ...base,
       type: 'circle',
-      radius: (c.radius ?? 0) * (c.scaleX ?? 1),
-      fill: String(c.fill ?? '#cccccc'),
+      // Preserve non-uniform scale via scaleX/scaleY (not radius * scaleX only).
+      radius: circleObject.radius ?? 0,
+      fill: String(circleObject.fill ?? '#cccccc'),
     }
   }
 
-  if (obj instanceof FabricImage || ocType === 'image') {
-    const img = obj as FabricImage
-    const src =
-      (typeof img.getSrc === 'function' ? img.getSrc() : '') ||
-      (img.get('src') as string) ||
-      ''
-    if (!src) return null
-    return {
-      ...base,
-      type: 'image',
-      src,
-      scaleX: img.scaleX ?? 1,
-      scaleY: img.scaleY ?? 1,
-    }
+  if (obj instanceof FabricImage || objectType === 'image') {
+    return serializeImageObject(obj as FabricImage, base)
   }
 
   return null
@@ -331,14 +640,12 @@ export function serializeCanvas(
     if (design) objects.push(design)
   }
 
-  return {
-    ...base,
-    background: String(canvas.backgroundColor ?? base.background),
+  return writeActiveSurface(base, {
     width: base.width,
     height: base.height,
+    background: String(canvas.backgroundColor ?? base.background),
     objects,
-    updatedAt: Date.now(),
-  }
+  })
 }
 
 export function exportDataUrl(

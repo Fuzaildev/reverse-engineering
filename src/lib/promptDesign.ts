@@ -4,8 +4,11 @@ import {
   type DesignObject,
   type DesignTemplate,
   type TemplateCategory,
+  type TextObject,
   templateToDesign,
 } from './designSchema'
+import { inferRole } from './compositionLab'
+import { measureTextLineWidth } from './geometry'
 import { PRESETS, type PresetId } from './presets'
 import { TEMPLATES } from '../templates'
 
@@ -110,14 +113,59 @@ function extractQuoted(prompt: string) {
   return match?.[1]?.trim() ?? ''
 }
 
-function stripFormatWords(prompt: string) {
+const FORMAT_WORDS = [
+  ...PRESET_HINTS.flatMap((group) => group.words),
+  'post',
+  'posts',
+  'cover',
+  'graphic',
+  'graphics',
+  'announcement',
+]
+
+const LEADING_NOISE =
+  /^(announcing|announce|shipping|launching|promoting|promo|for a|for an|for|about|with|on|a|an|the|new|my|our)\s+/i
+
+function stripWords(prompt: string, words: string[]) {
   let next = prompt
-  for (const group of PRESET_HINTS) {
-    for (const word of group.words) {
-      next = next.replace(new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ')
-    }
+  for (const word of words) {
+    next = next.replace(new RegExp(`\\b${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'gi'), ' ')
   }
   return cleanPhrase(next)
+}
+
+function stripFormatWords(prompt: string) {
+  return stripWords(prompt, FORMAT_WORDS)
+}
+
+function stripLeadingWords(prompt: string, words: string[]) {
+  const pattern = new RegExp(
+    `^(?:${words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})\\s+`,
+    'i',
+  )
+  let next = prompt
+  for (let pass = 0; pass < 6; pass += 1) {
+    const stripped = cleanPhrase(next.replace(pattern, ''))
+    if (stripped === next) break
+    next = stripped
+  }
+  return next
+}
+
+/** The idea the person actually asked for, without channel or instruction words. */
+function subjectPhrase(prompt: string) {
+  let next = stripFormatWords(prompt)
+  const moodWords = MOOD_HINTS.flatMap((hint) => hint.words)
+  const categoryWords = CATEGORY_HINTS.flatMap((hint) => hint.words)
+  for (let pass = 0; pass < 8; pass += 1) {
+    let cleaned = cleanPhrase(next.replace(LEADING_NOISE, ''))
+    cleaned = stripLeadingWords(cleaned, moodWords)
+    cleaned = stripLeadingWords(cleaned, categoryWords)
+    cleaned = cleanPhrase(cleaned.replace(LEADING_NOISE, ''))
+    if (cleaned === next) break
+    next = cleaned
+  }
+  return next
 }
 
 export function parsePromptIntent(
@@ -159,26 +207,23 @@ export function parsePromptIntent(
   }
 
   const quoted = extractQuoted(prompt)
-  const stripped = stripFormatWords(prompt)
-  const withoutLead = stripped
-    .replace(/^(announcing|announce|for a|for an|for|about|promoting|promo|sale|launching)\s+/i, '')
-    .trim()
-
-  const titleSource = quoted || withoutLead || prompt
+  const subject = subjectPhrase(prompt)
+  const titleSource = quoted || subject || prompt
   const words = titleSource.split(/\s+/).filter(Boolean)
-  const title =
-    words.length <= 5
-      ? titleCase(titleSource)
-      : titleCase(words.slice(0, Math.min(6, Math.max(3, Math.ceil(words.length / 2)))).join(' '))
+  const title = titleCase(words.slice(0, 8).join(' ')) || 'Untitled idea'
 
   const subtitle =
-    words.length > 5
-      ? titleCase(words.slice(Math.min(6, Math.max(3, Math.ceil(words.length / 2)))).join(' '))
-      : category === 'Promo'
-        ? 'Limited time'
-        : category === 'Launch'
-          ? 'Opens this week'
-          : 'Made for this feed'
+    category === 'Promo'
+      ? 'Limited time'
+      : category === 'Launch'
+        ? 'Opens this week'
+        : category === 'Quote'
+          ? 'A note worth keeping'
+          : category === 'Thumbnail'
+            ? 'Watch the full piece'
+            : category === 'Editorial'
+              ? 'Print and screen'
+              : 'Made for this feed'
 
   const kicker =
     category === 'Promo'
@@ -232,9 +277,9 @@ function scoreTemplate(template: DesignTemplate, intent: PromptIntent) {
   let score = 0
   if (template.presetId === intent.presetId) score += 8
   if (intent.category !== 'all' && template.category === intent.category) score += 6
-  const blob = `${template.name} ${template.summary} ${template.category}`.toLowerCase()
+  const blob = `${template.name} ${template.summary} ${template.category} ${(template.keywords ?? []).join(' ')}`.toLowerCase()
   for (const keyword of intent.keywords) {
-    if (blob.includes(keyword)) score += 2
+    if (blob.includes(keyword)) score += 3
   }
   const bg = luminance(template.document.background)
   if (intent.mood === 'dark' && bg < 0.35) score += 3
@@ -292,57 +337,93 @@ function splitHeadline(title: string) {
   return [parts.slice(0, mid).join(' '), parts.slice(mid).join(' ')]
 }
 
-function rewriteTextObjects(objects: DesignObject[], intent: PromptIntent): DesignObject[] {
+function textAt(objects: DesignObject[], index: number) {
+  return objects[index] as TextObject
+}
+
+function rewriteTextObjects(
+  objects: DesignObject[],
+  intent: PromptIntent,
+  width: number,
+  height: number,
+): DesignObject[] {
   const texts = objects
     .map((object, index) => ({ object, index }))
-    .filter((item): item is { object: Extract<DesignObject, { type: 'text' }>; index: number } => {
-      return item.object.type === 'text'
-    })
-    .sort((a, b) => b.object.fontSize - a.object.fontSize)
+    .filter((item): item is { object: TextObject; index: number } => item.object.type === 'text')
 
   if (texts.length === 0) return objects
 
   const next = objects.map((object) => ({ ...object })) as DesignObject[]
-  const [line1, line2] = splitHeadline(intent.title)
+  const words = intent.title.split(/\s+/).filter(Boolean)
+  const [line1, line2] = words.length <= 4 ? [intent.title, ''] : splitHeadline(intent.title)
+  const headline = line1 || intent.title
+  const support = line2 || intent.subtitle
 
-  const largest = texts[0]
-  if (largest) {
-    const target = next[largest.index] as Extract<DesignObject, { type: 'text' }>
-    target.text = line1 || intent.title
+  const ranked = texts
+    .map((item) => ({
+      ...item,
+      role: inferRole(item.object, objects, width, height),
+    }))
+    .sort((a, b) => b.object.fontSize - a.object.fontSize)
+
+  const headlines = ranked.filter((item) => item.role === 'headline')
+  const subheads = ranked.filter((item) => item.role === 'subhead')
+  const kickers = ranked.filter((item) => item.role === 'kicker')
+  const ctas = ranked.filter((item) => item.role === 'cta')
+  const bodies = ranked.filter((item) => item.role === 'body')
+
+  const primary = headlines[0] ?? ranked[0]
+  if (primary) textAt(next, primary.index).text = headline
+
+  const secondHeadline = headlines[1]
+  if (secondHeadline) textAt(next, secondHeadline.index).text = support
+  for (const extra of headlines.slice(secondHeadline ? 2 : 1)) {
+    textAt(next, extra.index).text = intent.subtitle
   }
 
-  const second = texts[1]
-  if (second && line2) {
-    const target = next[second.index] as Extract<DesignObject, { type: 'text' }>
-    if (second.object.fontSize >= largest!.object.fontSize * 0.55) {
-      target.text = line2
-    } else {
-      target.text = intent.subtitle
-    }
+  const subheadCopy = secondHeadline ? intent.subtitle : support
+  for (const [index, item] of subheads.entries()) {
+    textAt(next, item.index).text = index === 0 ? subheadCopy : intent.subtitle
   }
+  for (const item of kickers) textAt(next, item.index).text = intent.kicker
+  for (const item of ctas) textAt(next, item.index).text = intent.cta
+  for (const item of bodies) textAt(next, item.index).text = intent.subtitle
 
-  const small = texts.filter((item) => item.object.fontSize <= 28)
-  if (small[0]) {
-    ;(next[small[0].index] as Extract<DesignObject, { type: 'text' }>).text = intent.kicker
-  }
-  if (small[1]) {
-    ;(next[small[1].index] as Extract<DesignObject, { type: 'text' }>).text = intent.cta
-  }
-  if (small[2]) {
-    ;(next[small[2].index] as Extract<DesignObject, { type: 'text' }>).text = intent.subtitle
+  for (const object of next) {
+    if (object.type !== 'text') continue
+    const maxWidth = object.boxWidth ?? Math.max(160, width * 0.72)
+    fitTextLine(object, maxWidth)
   }
 
   return next
 }
 
+function fitTextLine(object: TextObject, maxWidth: number) {
+  const line = object.text.split('\n').reduce((longest, part) => (part.length > longest.length ? part : longest), '')
+  if (!line) return
+  let size = object.fontSize
+  const options = { fontFamily: object.fontFamily, fontWeight: object.fontWeight, fontStyle: object.fontStyle }
+  while (size > 14 && measureTextLineWidth(line, size, options) > maxWidth) {
+    size = Math.round(size * 0.9)
+  }
+  object.fontSize = size
+  object.boxWidth = maxWidth
+}
+
 function cloneWithIntent(template: DesignTemplate, intent: PromptIntent, index: number): GeneratedDesign {
   const base = templateToDesign(template, `${intent.title}`)
+  const pages = base.pages.map((page) => ({
+    ...page,
+    objects: rewriteTextObjects(page.objects, intent, page.width, page.height),
+  }))
+  const active = pages.find((page) => page.id === base.activePageId) ?? pages[0]
   const rewritten: DesignDocument = {
     ...base,
     name: `${intent.title} · ${template.name}`,
-    objects: rewriteTextObjects(base.objects, intent),
+    objects: active?.objects ?? base.objects,
+    pages,
   }
-  const themed = recolorDocument(rewritten, intent.mood === 'auto' ? guessMood(template) : intent.mood)
+  const themed = intent.mood === 'auto' ? rewritten : recolorDocument(rewritten, intent.mood)
   return {
     id: `gen-${crypto.randomUUID()}`,
     name: themed.name,
@@ -357,15 +438,6 @@ function cloneWithIntent(template: DesignTemplate, intent: PromptIntent, index: 
     },
     sourceTemplateId: template.id,
   }
-}
-
-function guessMood(template: DesignTemplate): DesignMood {
-  const bg = luminance(template.document.background)
-  if (bg < 0.3) return 'dark'
-  if (template.category === 'Editorial' || template.category === 'Quote') return 'editorial'
-  if (template.category === 'Promo' || template.category === 'Thumbnail') return 'bold'
-  if (bg > 0.75) return 'bright'
-  return 'soft'
 }
 
 function explainMatch(template: DesignTemplate, intent: PromptIntent) {
@@ -395,8 +467,10 @@ export function generateDesignsFromPrompt(
     .map((template) => ({ template, score: scoreTemplate(template, intent) }))
     .sort((a, b) => b.score - a.score)
 
+  const limit = Math.max(options.limit ?? 60, 1)
   const preferred = ranked.filter((item) => item.template.presetId === intent.presetId)
-  const pool = (preferred.length >= 3 ? preferred : ranked).slice(0, Math.max(options.limit ?? 6, 3))
+  const others = ranked.filter((item) => item.template.presetId !== intent.presetId)
+  const pool = [...preferred, ...others].slice(0, limit)
 
   const results = pool.map((item, index) => cloneWithIntent(item.template, intent, index))
   return { intent, results }

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { DesignPreview } from '../components/DesignPreview'
 import { PromptStudio } from '../components/PromptStudio'
+import { ReverseMark } from '../components/ReverseMark'
 import {
   createEmptyDesign,
   templateToDesign,
@@ -24,26 +25,36 @@ const CATEGORIES: Array<TemplateCategory | 'all'> = [
   'Social',
 ]
 
+function isPresetId(value: string): value is PresetId {
+  return PRESETS.some((preset) => preset.id === value)
+}
+
 export function Hub() {
   const navigate = useNavigate()
-  const [params] = useSearchParams()
+  const [params, setSearchParams] = useSearchParams()
   const searchRef = useRef<HTMLInputElement>(null)
   const [designs, setDesigns] = useState<DesignDocument[]>([])
   const [presetFilter, setPresetFilter] = useState<PresetId | 'all'>('all')
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('all')
   const [query, setQuery] = useState('')
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  const [queryNotice, setQueryNotice] = useState<string | null>(null)
+  const [loadingDesigns, setLoadingDesigns] = useState(true)
 
   const refresh = async () => {
     setDesigns(await listDesigns())
   }
 
   useEffect(() => {
-    void refresh()
+    void refresh().finally(() => setLoadingDesigns(false))
   }, [])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && pendingDelete) {
+        setPendingDelete(null)
+        return
+      }
       if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return
       const target = event.target as HTMLElement | null
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return
@@ -52,7 +63,7 @@ export function Hub() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [pendingDelete])
 
   const templates = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -89,22 +100,60 @@ export function Hub() {
   }
 
   useEffect(() => {
-    const id = params.get('template')
-    if (!id) return
+    const templateId = params.get('template')
+    const presetParam = params.get('preset')
+    if (!templateId && !presetParam) return
+
     let cancelled = false
+
     void (async () => {
+      // Allow React Strict Mode remount to cancel the first pass before work starts.
       await Promise.resolve()
-      const template = TEMPLATES.find((item) => item.id === id)
-      if (!template || cancelled) return
-      const doc = templateToDesign(template)
-      await saveDesign(doc)
       if (cancelled) return
-      navigate(`/edit/${doc.id}`, { replace: true })
+
+      if (templateId) {
+        const template = TEMPLATES.find((item) => item.id === templateId)
+        if (!template) {
+          setQueryNotice(`Template “${templateId}” was not found.`)
+          setSearchParams({}, { replace: true })
+          return
+        }
+        const doc = templateToDesign(template)
+        await saveDesign(doc)
+        if (cancelled) {
+          await deleteDesign(doc.id).catch(() => undefined)
+          return
+        }
+        navigate(`/edit/${doc.id}`, { replace: true })
+        return
+      }
+
+      if (presetParam) {
+        if (!isPresetId(presetParam)) {
+          setQueryNotice(`Format “${presetParam}” was not found.`)
+          setSearchParams({}, { replace: true })
+          return
+        }
+        const preset = PRESETS.find((item) => item.id === presetParam)!
+        const doc = createEmptyDesign(
+          preset.id,
+          preset.width,
+          preset.height,
+          `Untitled ${preset.label}`,
+        )
+        await saveDesign(doc)
+        if (cancelled) {
+          await deleteDesign(doc.id).catch(() => undefined)
+          return
+        }
+        navigate(`/edit/${doc.id}`, { replace: true })
+      }
     })()
+
     return () => {
       cancelled = true
     }
-  }, [params, navigate])
+  }, [params, navigate, setSearchParams])
 
   const remove = async (id: string) => {
     await deleteDesign(id)
@@ -116,28 +165,35 @@ export function Hub() {
     <div className="create">
       <header className="create-bar">
         <Link to="/" className="create-mark">
+          <ReverseMark />
           Reverse
         </Link>
         <nav className="create-bar-meta" aria-label="Create">
-          <span>{designs.length === 0 ? 'New workspace' : `${designs.length} saved`}</span>
+          <span>{designs.length === 0 ? 'Local workspace' : `${designs.length} saved locally`}</span>
+          <Link to="/bulk">Bulk Create</Link>
+          <Link to="/validate">Validate</Link>
         </nav>
       </header>
 
       <div className="create-body">
         <header className="create-intro">
-          <p className="landing-section-kicker">Workspace</p>
-          <h1>Start from a prompt or a layout.</h1>
+          <h1>What are we making?</h1>
           <p className="create-lede">
-            Describe what you need, or open one of {TEMPLATES.length} art-directed templates.
-            Everything stays in this browser.
+            Start blank, reopen recent work, or pick a template. Everything stays in this browser.
           </p>
+          {queryNotice ? (
+            <p className="create-query-notice" role="status">
+              {queryNotice}{' '}
+              <button type="button" className="ghost" onClick={() => setQueryNotice(null)}>
+                Dismiss
+              </button>
+            </p>
+          ) : null}
         </header>
 
-        <PromptStudio onOpen={startGenerated} />
-
-        <section className="create-section">
+        <section className="create-section create-section-lead">
           <div className="create-section-head">
-            <h2>Blank canvas</h2>
+            <h2>Start with a format</h2>
           </div>
           <div className="preset-grid">
             {PRESETS.map((preset) => (
@@ -168,6 +224,93 @@ export function Hub() {
         <section className="create-section">
           <div className="create-section-head">
             <div>
+              <h2>Recent designs</h2>
+              <p className="create-section-note">Saved in this browser</p>
+            </div>
+          </div>
+          {loadingDesigns ? (
+            <p className="muted" role="status">
+              Loading your local designs…
+            </p>
+          ) : designs.length === 0 ? (
+            <div className="create-empty-card">
+              <strong>Nothing saved yet</strong>
+              <p>Open a blank size or customize a template. It will show up here after the first save.</p>
+            </div>
+          ) : (
+            <div className="design-grid">
+              {designs.map((design) => (
+                <article key={design.id} className="design-card">
+                  <Link to={`/edit/${design.id}`} className="design-thumb-link">
+                    {design.objects.length > 0 ? (
+                      <DesignPreview
+                        className="design-preview"
+                        width={design.width}
+                        height={design.height}
+                        background={design.background}
+                        objects={design.objects}
+                        title={design.name}
+                      />
+                    ) : (
+                      <div
+                        className="design-preview design-preview-empty"
+                        style={{ background: design.background }}
+                      >
+                        <span>Blank</span>
+                      </div>
+                    )}
+                  </Link>
+                  <div className="design-meta">
+                    <strong>{design.name}</strong>
+                    <Link className="design-bulk-link" to={`/bulk?master=${design.id}`}>
+                      Bulk Create
+                    </Link>
+                    <span className="muted">
+                      {design.width} × {design.height} · {formatUpdated(design.updatedAt)}
+                    </span>
+                    <div className="design-actions">
+                      <Link to={`/edit/${design.id}`}>Open</Link>
+                      {pendingDelete === design.id ? (
+                        <>
+                          <button
+                            type="button"
+                            className="ghost danger"
+                            onClick={() => void remove(design.id)}
+                          >
+                            Confirm delete
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost"
+                            onClick={() => setPendingDelete(null)}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          className="ghost danger"
+                          onClick={() => setPendingDelete(design.id)}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="create-section">
+          <PromptStudio onOpen={startGenerated} compact />
+        </section>
+
+        <section className="create-section create-section-last">
+          <div className="create-section-head">
+            <div>
               <h2>Templates</h2>
               <p className="create-section-note">
                 {templates.length} of {TEMPLATES.length} · press / to search
@@ -183,11 +326,10 @@ export function Hub() {
               />
             </label>
           </div>
-          <div className="filter-row" role="tablist" aria-label="Template formats">
+          <div className="filter-row" role="group" aria-label="Template formats">
             <button
               type="button"
-              role="tab"
-              aria-selected={presetFilter === 'all'}
+              aria-pressed={presetFilter === 'all'}
               className={presetFilter === 'all' ? 'filter active' : 'filter'}
               onClick={() => setPresetFilter('all')}
             >
@@ -197,8 +339,7 @@ export function Hub() {
               <button
                 key={p.id}
                 type="button"
-                role="tab"
-                aria-selected={presetFilter === p.id}
+                aria-pressed={presetFilter === p.id}
                 className={presetFilter === p.id ? 'filter active' : 'filter'}
                 onClick={() => setPresetFilter(p.id)}
               >
@@ -206,13 +347,12 @@ export function Hub() {
               </button>
             ))}
           </div>
-          <div className="filter-row filter-row-categories" role="tablist" aria-label="Template categories">
+          <div className="filter-row filter-row-categories" role="group" aria-label="Template categories">
             {CATEGORIES.map((item) => (
               <button
                 key={item}
                 type="button"
-                role="tab"
-                aria-selected={category === item}
+                aria-pressed={category === item}
                 className={category === item ? 'filter active' : 'filter'}
                 onClick={() => setCategory(item)}
               >
@@ -243,7 +383,7 @@ export function Hub() {
                         objects={template.document.objects}
                         title={template.name}
                       />
-                      <span className="template-open">Customize</span>
+                      <span className="template-open">Open</span>
                     </div>
                     <div className="template-meta">
                       <strong>{template.name}</strong>
@@ -255,65 +395,6 @@ export function Hub() {
                   </button>
                 )
               })}
-            </div>
-          )}
-        </section>
-
-        <section className="create-section create-section-last">
-          <div className="create-section-head">
-            <div>
-              <h2>Your designs</h2>
-              <p className="create-section-note">Saved on this device. Deleting is permanent.</p>
-            </div>
-          </div>
-          {designs.length === 0 ? (
-            <div className="create-empty-card">
-              <strong>Nothing saved yet</strong>
-              <p>Open a blank size or customize a template. It will show up here after the first edit.</p>
-            </div>
-          ) : (
-            <div className="design-grid">
-              {designs.map((design) => (
-                <article key={design.id} className="design-card">
-                  <Link to={`/edit/${design.id}`} className="design-thumb-link">
-                    {design.objects.length > 0 ? (
-                      <DesignPreview
-                        className="design-preview"
-                        width={design.width}
-                        height={design.height}
-                        background={design.background}
-                        objects={design.objects}
-                        title={design.name}
-                      />
-                    ) : (
-                      <div
-                        className="design-preview design-preview-empty"
-                        style={{ background: design.background }}
-                      >
-                        <span>Blank</span>
-                      </div>
-                    )}
-                  </Link>
-                  <div className="design-meta">
-                    <strong>{design.name}</strong>
-                    <span className="muted">
-                      {design.width} × {design.height} · {formatUpdated(design.updatedAt)}
-                    </span>
-                    <div className="design-actions">
-                      <Link to={`/edit/${design.id}`}>Open</Link>
-                      {pendingDelete === design.id ? (
-                        <button type="button" className="ghost danger" onClick={() => void remove(design.id)}>
-                          Confirm delete
-                        </button>
-                      ) : (
-                        <button type="button" className="ghost danger" onClick={() => setPendingDelete(design.id)}>
-                          Delete
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              ))}
             </div>
           )}
         </section>

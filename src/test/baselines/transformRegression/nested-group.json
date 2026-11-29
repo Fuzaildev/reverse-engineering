@@ -1,0 +1,66 @@
+[
+  {
+    "id": "outer-group",
+    "type": "group",
+    "left": 540,
+    "top": 540,
+    "angle": 8,
+    "scaleX": 1.05,
+    "scaleY": 0.95,
+    "flipX": false,
+    "flipY": false,
+    "children": [
+      {
+        "id": "outer-rect",
+        "type": "rect",
+        "left": -60,
+        "top": -40,
+        "angle": 0,
+        "scaleX": 1,
+        "scaleY": 1,
+        "flipX": false,
+        "flipY": false,
+        "width": 100,
+        "height": 60
+      },
+      {
+        "id": "inner-group",
+        "type": "group",
+        "left": 50,
+        "top": 30,
+        "angle": 0,
+        "scaleX": 1,
+        "scaleY": 1,
+        "flipX": false,
+        "flipY": false,
+        "children": [
+          {
+            "id": "inner-circle",
+            "type": "circle",
+            "left": -20,
+            "top": 0,
+            "angle": 0,
+            "scaleX": 1,
+            "scaleY": 1,
+            "flipX": false,
+            "flipY": false,
+            "radius": 28
+          },
+          {
+            "id": "inner-text",
+            "type": "text",
+            "left": 20,
+            "top": -18,
+            "angle": 0,
+            "scaleX": 1,
+            "scaleY": 1,
+            "flipX": false,
+            "flipY": false,
+            "text": "Nest",
+            "fontSize": 28
+          }
+        ]
+      }
+    ]
+  }
+]

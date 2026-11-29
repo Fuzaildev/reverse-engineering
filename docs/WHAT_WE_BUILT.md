@@ -67,7 +67,7 @@ Reverse-only package — structure as portable “DNA”, not a Canva clone.
 
 ## Phase 3 — Advanced editing (REA / Photopea-inspired)
 
-REA + browser research informed independent features (documented in `research/photopea/rea-findings.md`).
+REA + browser research informed independent features (documented in `docs/research/photopea/rea-findings.md`).
 
 **Files**
 - `src/lib/advancedEdit.ts`
@@ -125,8 +125,8 @@ Clean-room notes (not product source):
 
 | Path | Topic |
 |------|--------|
-| `research/canva/*.md` | Architecture, text, layers, export, APIs, limitations, independent plan |
-| `research/photopea/rea-findings.md` | REA scenario findings → Reverse responses |
+| `docs/research/canva/*.md` | Architecture, text, layers, export, APIs, limitations, independent plan |
+| `docs/research/photopea/rea-findings.md` | REA scenario findings → Reverse responses |
 
 ---
 

@@ -1,7 +1,15 @@
-import { ActiveSelection, FabricObject, FabricText, Group } from 'fabric'
-import type { DesignObject, GroupObject } from './designSchema'
+import { ActiveSelection, FabricImage, FabricObject, FabricText, Group, Rect } from 'fabric'
+import type {
+  DesignObject,
+  ImageFit,
+  ImageObject,
+  TextStylePresetId,
+} from './designSchema'
+import { fullImageCrop, TEXT_STYLE_PRESETS } from './designSchema'
+import { clampImageCrop, getAssetObjectUrl, putAsset } from './assets'
 import { applyLock, designObjectToFabric, fabricToDesignObject, hydrateCanvas, serializeCanvas } from './fabricBridge'
 import { applyThemeToDocument, type DesignMood } from './promptDesign'
+import { cloneNodeWithFreshIds } from './sceneGraph'
 import { useEditorStore } from '../store/editorStore'
 
 let clipboard: DesignObject[] = []
@@ -17,23 +25,14 @@ function commit() {
   history?.syncSelection()
 }
 
+/** Clone with fresh IDs for every descendant, then offset the top-level node. */
 function shifted(obj: DesignObject, offset: number): DesignObject {
-  const next: DesignObject = {
-    ...obj,
-    id: crypto.randomUUID(),
-    left: obj.left + offset,
-    top: obj.top + offset,
+  const cloned = cloneNodeWithFreshIds(obj)
+  return {
+    ...cloned,
+    left: cloned.left + offset,
+    top: cloned.top + offset,
   }
-  if (next.type === 'group') {
-    const snapshot = structuredClone((obj as GroupObject).snapshot) as {
-      left?: number
-      top?: number
-    }
-    if (typeof snapshot.left === 'number') snapshot.left += offset
-    if (typeof snapshot.top === 'number') snapshot.top += offset
-    next.snapshot = snapshot
-  }
-  return next
 }
 
 export async function insertDesignObjects(objects: DesignObject[], offset: number) {
@@ -134,7 +133,13 @@ export function patchActive(patch: {
   text?: string
   fontSize?: number
   fontFamily?: string
+  fontWeight?: string | number
+  fontStyle?: 'normal' | 'italic'
+  underline?: boolean
   textAlign?: 'left' | 'center' | 'right'
+  lineHeight?: number
+  charSpacing?: number
+  boxWidth?: number
   locked?: boolean
   role?: import('./designSchema').LayerRole
 }) {
@@ -151,7 +156,27 @@ export function patchActive(patch: {
       if (patch.text != null) obj.set('text', patch.text)
       if (patch.fontSize != null) obj.set('fontSize', patch.fontSize)
       if (patch.fontFamily != null) obj.set('fontFamily', patch.fontFamily)
-      if (patch.textAlign != null) obj.set('textAlign', patch.textAlign)
+      if (patch.fontWeight != null) obj.set('fontWeight', patch.fontWeight)
+      if (patch.fontStyle != null) obj.set('fontStyle', patch.fontStyle)
+      if (patch.underline != null) obj.set('underline', patch.underline)
+      if (patch.textAlign != null) {
+        obj.set('textAlign', patch.textAlign)
+        obj.set(
+          'originX',
+          patch.textAlign === 'center'
+            ? 'center'
+            : patch.textAlign === 'right'
+              ? 'right'
+              : 'left',
+        )
+      }
+      if (patch.lineHeight != null) obj.set('lineHeight', patch.lineHeight)
+      if (patch.charSpacing != null) obj.set('charSpacing', patch.charSpacing)
+      if (patch.boxWidth != null && 'width' in obj) {
+        obj.set('width', Math.max(40, patch.boxWidth))
+      }
+      const maybeInit = obj as FabricText & { initDimensions?: () => void }
+      maybeInit.initDimensions?.()
     }
     obj.setCoords()
   }
@@ -159,15 +184,34 @@ export function patchActive(patch: {
   commit()
 }
 
+/** Apply a named text style preset to the active text selection. */
+export function applyTextStylePreset(presetId: TextStylePresetId) {
+  const preset = TEXT_STYLE_PRESETS.find((item) => item.id === presetId)
+  if (!preset) return
+  patchActive({
+    fontSize: preset.fontSize,
+    fontWeight: preset.fontWeight,
+    lineHeight: preset.lineHeight,
+    boxWidth: preset.boxWidth,
+    fontStyle: 'normal',
+  })
+}
+
 const SNAP = 8
+
+export interface SnapGuideLines {
+  x: number[]
+  y: number[]
+}
 
 export function snapMoving(
   target: FabricObject,
   logicalWidth: number,
   logicalHeight: number,
-) {
+): SnapGuideLines {
+  const empty: SnapGuideLines = { x: [], y: [] }
   const canvas = target.canvas
-  if (!canvas || target.get('ocLocked')) return
+  if (!canvas || target.get('ocLocked')) return empty
   const width = target.getScaledWidth()
   const height = target.getScaledHeight()
   const guidesX = [0, logicalWidth / 2, logicalWidth]
@@ -181,25 +225,31 @@ export function snapMoving(
     guidesX.push(ol - ow / 2, ol, ol + ow / 2)
     guidesY.push(ot - oh / 2, ot, ot + oh / 2)
   }
-  const snapAxis = (value: number, size: number, guides: number[]) => {
+  const activeX: number[] = []
+  const activeY: number[] = []
+  const snapAxis = (value: number, size: number, guides: number[], into: number[]) => {
     const points = [value - size / 2, value, value + size / 2]
     let best = value
     let bestDist = SNAP + 1
+    let bestGuide: number | null = null
     for (const point of points) {
       for (const guide of guides) {
         const dist = Math.abs(point - guide)
         if (dist <= SNAP && dist < bestDist) {
           bestDist = dist
           best = value + (guide - point)
+          bestGuide = guide
         }
       }
     }
+    if (bestGuide != null) into.push(bestGuide)
     return best
   }
   target.set({
-    left: snapAxis(target.left ?? 0, width, guidesX),
-    top: snapAxis(target.top ?? 0, height, guidesY),
+    left: snapAxis(target.left ?? 0, width, guidesX, activeX),
+    top: snapAxis(target.top ?? 0, height, guidesY, activeY),
   })
+  return { x: [...new Set(activeX)], y: [...new Set(activeY)] }
 }
 
 export async function applyDocumentTheme(mood: Exclude<DesignMood, 'auto'>) {
@@ -218,4 +268,239 @@ export async function applyDocumentTheme(mood: Exclude<DesignMood, 'auto'>) {
   }
   commit()
   state.markDirty()
+}
+
+function activeImage(): FabricImage | null {
+  const canvas = canvasOf()
+  const active = canvas?.getActiveObject()
+  if (!active || canvas?.getActiveObjects().length !== 1) return null
+  if (!(active instanceof FabricImage) && active.get('ocType') !== 'image') return null
+  return active as FabricImage
+}
+
+function readImageModel(image: FabricImage): ImageObject {
+  const naturalWidth = Math.max(1, Number(image.get('ocNaturalWidth')) || image.width || 1)
+  const naturalHeight = Math.max(1, Number(image.get('ocNaturalHeight')) || image.height || 1)
+  const crop = clampImageCrop(
+    {
+      x: image.cropX ?? 0,
+      y: image.cropY ?? 0,
+      width: image.width ?? naturalWidth,
+      height: image.height ?? naturalHeight,
+    },
+    naturalWidth,
+    naturalHeight,
+  )
+  const fitRaw = image.get('ocFit')
+  const fit: ImageFit =
+    fitRaw === 'cover' || fitRaw === 'stretch' || fitRaw === 'contain' ? fitRaw : 'contain'
+  return {
+    id: String(image.get('ocId') ?? ''),
+    type: 'image',
+    left: image.left ?? 0,
+    top: image.top ?? 0,
+    angle: image.angle ?? 0,
+    scaleX: 1,
+    scaleY: 1,
+    flipX: Boolean(image.flipX),
+    flipY: Boolean(image.flipY),
+    assetId: String(image.get('ocAssetId') ?? ''),
+    naturalWidth,
+    naturalHeight,
+    width: Math.max(1, Number(image.get('ocFrameWidth')) || crop.width),
+    height: Math.max(1, Number(image.get('ocFrameHeight')) || crop.height),
+    fit,
+    crop,
+  }
+}
+
+function applyCropAndFitToActive(image: FabricImage, model: ImageObject) {
+  const crop = clampImageCrop(model.crop, model.naturalWidth, model.naturalHeight)
+  const fitScaleX =
+    model.fit === 'stretch'
+      ? model.width / Math.max(1, crop.width)
+      : model.fit === 'cover'
+        ? Math.max(model.width / Math.max(1, crop.width), model.height / Math.max(1, crop.height))
+        : Math.min(model.width / Math.max(1, crop.width), model.height / Math.max(1, crop.height))
+  const fitScaleY =
+    model.fit === 'stretch'
+      ? model.height / Math.max(1, crop.height)
+      : fitScaleX
+
+  image.set({
+    cropX: crop.x,
+    cropY: crop.y,
+    width: crop.width,
+    height: crop.height,
+    scaleX: fitScaleX,
+    scaleY: fitScaleY,
+    ocFit: model.fit,
+    ocFrameWidth: model.width,
+    ocFrameHeight: model.height,
+    ocNaturalWidth: model.naturalWidth,
+    ocNaturalHeight: model.naturalHeight,
+  })
+
+  if (model.fit === 'cover') {
+    image.clipPath = new Rect({
+      left: 0,
+      top: 0,
+      width: model.width,
+      height: model.height,
+      originX: 'center',
+      originY: 'center',
+      absolutePositioned: false,
+    })
+  } else {
+    image.clipPath = undefined
+  }
+  image.setCoords()
+}
+
+export function setActiveImageFit(fit: ImageFit) {
+  const image = activeImage()
+  const canvas = canvasOf()
+  if (!image || !canvas) return
+  const model = { ...readImageModel(image), fit }
+  applyCropAndFitToActive(image, model)
+  canvas.requestRenderAll()
+  commit()
+}
+
+/** Resize the image display frame (not source crop) and re-apply fit. */
+export function setActiveImageFrameSize(width: number, height: number) {
+  const image = activeImage()
+  const canvas = canvasOf()
+  if (!image || !canvas) return
+  const model = readImageModel(image)
+  applyCropAndFitToActive(image, {
+    ...model,
+    width: Math.max(8, width),
+    height: Math.max(8, height),
+  })
+  canvas.requestRenderAll()
+  commit()
+}
+
+/** Nudge crop window inside the source (focal pan), keeping crop size. */
+export function panActiveImageCrop(dxFraction: number, dyFraction: number) {
+  const image = activeImage()
+  const canvas = canvasOf()
+  if (!image || !canvas) return
+  const model = readImageModel(image)
+  const nextX = model.crop.x + model.naturalWidth * dxFraction
+  const nextY = model.crop.y + model.naturalHeight * dyFraction
+  applyCropAndFitToActive(image, {
+    ...model,
+    crop: clampImageCrop(
+      {
+        x: nextX,
+        y: nextY,
+        width: model.crop.width,
+        height: model.crop.height,
+      },
+      model.naturalWidth,
+      model.naturalHeight,
+    ),
+  })
+  canvas.requestRenderAll()
+  commit()
+}
+
+/** Inset crop from each edge as a fraction of natural size (0–0.45). */
+export function setActiveImageCropInsets(insets: {
+  top: number
+  right: number
+  bottom: number
+  left: number
+}) {
+  const image = activeImage()
+  const canvas = canvasOf()
+  if (!image || !canvas) return
+  const model = readImageModel(image)
+  const clampInset = (value: number) => Math.min(0.45, Math.max(0, value))
+  const top = clampInset(insets.top)
+  const right = clampInset(insets.right)
+  const bottom = clampInset(insets.bottom)
+  const left = clampInset(insets.left)
+  const x = model.naturalWidth * left
+  const y = model.naturalHeight * top
+  const width = model.naturalWidth * (1 - left - right)
+  const height = model.naturalHeight * (1 - top - bottom)
+  applyCropAndFitToActive(image, {
+    ...model,
+    crop: clampImageCrop({ x, y, width, height }, model.naturalWidth, model.naturalHeight),
+  })
+  canvas.requestRenderAll()
+  commit()
+}
+
+export function resetActiveImageCrop() {
+  const image = activeImage()
+  const canvas = canvasOf()
+  if (!image || !canvas) return
+  const model = readImageModel(image)
+  applyCropAndFitToActive(image, {
+    ...model,
+    crop: fullImageCrop(model.naturalWidth, model.naturalHeight),
+  })
+  canvas.requestRenderAll()
+  commit()
+}
+
+export async function relinkActiveImageFromFile(file: File) {
+  const image = activeImage()
+  const canvas = canvasOf()
+  if (!image || !canvas) return
+
+  const record = await putAsset(file)
+  const objectUrl = await getAssetObjectUrl(record.id)
+  if (!objectUrl) return
+
+  const previous = readImageModel(image)
+  const replacement = await FabricImage.fromURL(objectUrl, { crossOrigin: 'anonymous' })
+  const crop = fullImageCrop(record.width, record.height)
+  const frameWidth = previous.width > 0 ? previous.width : record.width
+  const frameHeight = previous.height > 0 ? previous.height : record.height
+
+  replacement.set({
+    left: image.left,
+    top: image.top,
+    angle: image.angle,
+    flipX: image.flipX,
+    flipY: image.flipY,
+    opacity: image.opacity,
+    originX: 'center',
+    originY: 'center',
+    ocId: image.get('ocId'),
+    ocType: 'image',
+    ocRole: image.get('ocRole') ?? 'media',
+    ocName: image.get('ocName') ?? '',
+    ocLocked: image.get('ocLocked'),
+    ocAssetId: record.id,
+    ocNaturalWidth: record.width,
+    ocNaturalHeight: record.height,
+    ocFit: previous.fit,
+    ocFrameWidth: frameWidth,
+    ocFrameHeight: frameHeight,
+    ocMissingAsset: false,
+    ocLegacySrc: '',
+  })
+  applyCropAndFitToActive(replacement, {
+    ...previous,
+    assetId: record.id,
+    naturalWidth: record.width,
+    naturalHeight: record.height,
+    width: frameWidth,
+    height: frameHeight,
+    crop,
+  })
+
+  const index = canvas.getObjects().indexOf(image)
+  canvas.remove(image)
+  if (index >= 0) canvas.insertAt(index, replacement)
+  else canvas.add(replacement)
+  canvas.setActiveObject(replacement)
+  canvas.requestRenderAll()
+  commit()
 }

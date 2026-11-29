@@ -23,6 +23,7 @@ import {
   ungroupSelection,
 } from '../lib/commands'
 import { hydrateCanvas, serializeCanvas } from '../lib/fabricBridge'
+import { showNotice } from '../store/uiNoticeStore'
 import {
   applyBrandTheme,
   autoFitHeadlines,
@@ -161,7 +162,10 @@ export function CommandPalette({ open, onClose }: Props) {
           if (!find) return
           const replace = window.prompt('Replace with', '') ?? ''
           const { doc: next, hits } = findReplaceText(serializeCanvas(canvas, doc), find, replace)
-          if (!hits) return
+          if (!hits) {
+            showNotice('info', `No text matched “${find}”. Check spelling and try again.`)
+            return
+          }
           state.beginBatch()
           try {
             await hydrateCanvas(canvas, next)
@@ -172,6 +176,10 @@ export function CommandPalette({ open, onClose }: Props) {
           }
           history?.commit()
           history?.syncSelection()
+          showNotice(
+            'success',
+            hits === 1 ? 'Updated 1 text match.' : `Updated ${hits} text matches.`,
+          )
         },
       },
       {

@@ -1,0 +1,15 @@
+[
+  {
+    "id": "text-scale",
+    "type": "text",
+    "left": 200,
+    "top": 180,
+    "angle": 0,
+    "scaleX": 1.4,
+    "scaleY": 0.7,
+    "flipX": false,
+    "flipY": false,
+    "text": "Scaled headline",
+    "fontSize": 64
+  }
+]

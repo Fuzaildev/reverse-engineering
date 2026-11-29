@@ -62,7 +62,11 @@ export function LayersPanel() {
       ) : (
         <ul className="layer-list">
           {layers.map((layer) => (
-            <li key={layer.id} className={layer.visible ? undefined : 'is-hidden'}>
+            <li
+              key={layer.id}
+              className={layer.visible ? undefined : 'is-hidden'}
+              style={{ paddingLeft: `${layer.depth * 12}px` }}
+            >
               <button
                 type="button"
                 className="layer-vis"
@@ -78,29 +82,36 @@ export function LayersPanel() {
                 }
                 onClick={(event) => selectLayer(layer.index, event.shiftKey)}
                 onDoubleClick={() => {
+                  if (layer.depth > 0) return
                   const next = window.prompt('Layer name', layer.label)
                   if (next != null) renameLayer(layer.index, next.trim())
                 }}
               >
                 <span className={`role-dot role-${layer.role}`} title={layer.role} />
-                <span className="layer-label-text">{layer.label}</span>
+                <span className="layer-label-text">
+                  {layer.isGroup ? `▸ ${layer.label}` : layer.label}
+                </span>
               </button>
-              <div className="layer-actions">
-                <button
-                  type="button"
-                  title="Bring forward"
-                  onClick={() => move(layer.index, 1)}
-                >
-                  ↑
-                </button>
-                <button
-                  type="button"
-                  title="Send backward"
-                  onClick={() => move(layer.index, -1)}
-                >
-                  ↓
-                </button>
-              </div>
+              {layer.depth === 0 ? (
+                <div className="layer-actions">
+                  <button
+                    type="button"
+                    title="Bring forward"
+                    onClick={() => move(layer.index, 1)}
+                  >
+                    ↑
+                  </button>
+                  <button
+                    type="button"
+                    title="Send backward"
+                    onClick={() => move(layer.index, -1)}
+                  >
+                    ↓
+                  </button>
+                </div>
+              ) : (
+                <div className="layer-actions" />
+              )}
             </li>
           ))}
         </ul>

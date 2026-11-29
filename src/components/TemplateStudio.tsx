@@ -23,16 +23,19 @@ import { hydrateCanvas, serializeCanvas } from '../lib/fabricBridge'
 import { insertDesignObjects, patchActive } from '../lib/commands'
 import {
   applyBrandTheme,
+  applyLayoutSwap,
   autoFitHeadlines,
+  buildLayoutSwapPlan,
   extractPalette,
   findReplaceText,
   idsForRole,
   lockRoles,
   replaceColorEverywhere,
   rewriteAllTextByRole,
-  swapLayoutKeepCopy,
   templatesForSamePreset,
   transformTextCase,
+  type LayoutSwapPlan,
+  type UnmatchedCopyPolicy,
 } from '../lib/templateStudio'
 import { useEditorStore } from '../store/editorStore'
 import { DesignPreview } from './DesignPreview'
@@ -56,6 +59,10 @@ export function TemplateStudio() {
   const [themeShuffle, setThemeShuffle] = useState(0)
   const [status, setStatus] = useState<string | null>(null)
   const [picker, setPicker] = useState('#0b6e4f')
+  const [swapPlan, setSwapPlan] = useState<LayoutSwapPlan | null>(null)
+  const [unmatchedPolicy, setUnmatchedPolicy] = useState<UnmatchedCopyPolicy>('keepAsExtra')
+  const [confirmOmit, setConfirmOmit] = useState(false)
+  const [manualOverrides, setManualOverrides] = useState<Record<string, string | null>>({})
 
   const samePreset = useMemo(
     () => (document ? templatesForSamePreset(document.presetId) : []),
@@ -413,18 +420,26 @@ export function TemplateStudio() {
 
       <div className="ts-block">
         <span className="magic-write-label">Swap layout · keep copy</span>
+        <p className="muted" style={{ fontSize: '0.72rem', margin: '0 0 0.55rem' }}>
+          Preview text mapping before applying. Unmatched copy is never dropped silently.
+        </p>
         <div className="swap-grid">
           {samePreset.slice(0, 6).map((template) => (
             <button
               key={template.id}
               type="button"
-              className="swap-card"
+              className={`swap-card ${swapPlan?.templateId === template.id ? 'active' : ''}`}
               onClick={() => {
                 const current = serializeCanvas(canvas, document)
-                const next = swapLayoutKeepCopy(current, template.id)
-                if (!next) return
-                void replaceDoc(next)
-                setStatus(`Swapped to ${template.name}`)
+                const plan = buildLayoutSwapPlan(current, template.id)
+                if (!plan) return
+                setSwapPlan(plan)
+                setManualOverrides({})
+                setConfirmOmit(false)
+                setUnmatchedPolicy(
+                  plan.unmatchedSourceIds.length > 0 ? 'keepAsExtra' : 'omit',
+                )
+                setStatus(`Review mapping for ${template.name}`)
               }}
             >
               <DesignPreview
@@ -439,6 +454,158 @@ export function TemplateStudio() {
             </button>
           ))}
         </div>
+
+        {swapPlan ? (
+          <div className="swap-plan">
+            <div className="swap-plan-head">
+              <strong>{swapPlan.templateName}</strong>
+              <span>
+                {swapPlan.mappings.filter((m) => m.sourceId && m.destId).length} mapped ·{' '}
+                {swapPlan.unmatchedSourceIds.length} unmatched source ·{' '}
+                {swapPlan.unmatchedDestIds.length} empty slots
+              </span>
+            </div>
+            <div className="swap-map-table">
+              {swapPlan.destTexts.map((dest) => {
+                const mapping = swapPlan.mappings.find((item) => item.destId === dest.id)
+                const selectedSource =
+                  dest.id in manualOverrides
+                    ? manualOverrides[dest.id]
+                    : mapping?.sourceId ?? null
+                return (
+                  <div
+                    key={dest.id}
+                    className={`swap-map-row ${mapping?.method === 'unmatched' && !selectedSource ? 'unmatched' : ''}`}
+                  >
+                    <div>
+                      <span className="swap-map-role">{dest.role}</span>
+                      <span className="swap-map-preview">{dest.preview}</span>
+                    </div>
+                    <select
+                      aria-label={`Map source for ${dest.role}`}
+                      value={selectedSource ?? ''}
+                      onChange={(e) => {
+                        const value = e.target.value || null
+                        setManualOverrides((prev) => ({ ...prev, [dest.id]: value }))
+                        const nextPlan = buildLayoutSwapPlan(
+                          serializeCanvas(canvas, document),
+                          swapPlan.templateId,
+                          { ...manualOverrides, [dest.id]: value },
+                        )
+                        if (nextPlan) setSwapPlan(nextPlan)
+                      }}
+                    >
+                      <option value="">— empty slot —</option>
+                      {swapPlan.sourceTexts.map((source) => (
+                        <option key={source.id} value={source.id}>
+                          [{source.role}] {source.preview}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="swap-map-method">{mapping?.method ?? '—'}</span>
+                  </div>
+                )
+              })}
+            </div>
+            {swapPlan.unmatchedSourceIds.length > 0 ? (
+              <div className="swap-unmatched">
+                <span className="magic-write-label">Unmatched source copy</span>
+                <ul>
+                  {swapPlan.unmatchedSourceIds.map((id) => {
+                    const source = swapPlan.sourceTexts.find((item) => item.id === id)
+                    return (
+                      <li key={id}>
+                        [{source?.role}] {source?.preview}
+                      </li>
+                    )
+                  })}
+                </ul>
+                <label className="check">
+                  <input
+                    type="radio"
+                    name="unmatched-policy"
+                    checked={unmatchedPolicy === 'keepAsExtra'}
+                    onChange={() => {
+                      setUnmatchedPolicy('keepAsExtra')
+                      setConfirmOmit(false)
+                    }}
+                  />
+                  Keep as extra text layers
+                </label>
+                <label className="check">
+                  <input
+                    type="radio"
+                    name="unmatched-policy"
+                    checked={unmatchedPolicy === 'omit'}
+                    onChange={() => setUnmatchedPolicy('omit')}
+                  />
+                  Omit unmatched copy
+                </label>
+                {unmatchedPolicy === 'omit' ? (
+                  <label className="check">
+                    <input
+                      type="checkbox"
+                      checked={confirmOmit}
+                      onChange={(e) => setConfirmOmit(e.target.checked)}
+                    />
+                    I confirm omitting {swapPlan.unmatchedSourceIds.length} source text
+                    {swapPlan.unmatchedSourceIds.length === 1 ? '' : 's'}
+                  </label>
+                ) : null}
+              </div>
+            ) : null}
+            <div className="magic-write-row">
+              <button
+                type="button"
+                className="magic-write-btn"
+                onClick={() => {
+                  setSwapPlan(null)
+                  setManualOverrides({})
+                  setConfirmOmit(false)
+                  setStatus(null)
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  const current = serializeCanvas(canvas, document)
+                  const result = applyLayoutSwap(current, swapPlan, {
+                    unmatchedPolicy,
+                    confirmOmitUnmatched: confirmOmit,
+                    manualOverrides,
+                    asNewVariant: false,
+                  })
+                  if (!result.ok) {
+                    if (result.error === 'needs_confirm_omit') {
+                      setStatus(
+                        `Confirm omitting ${result.unmatchedCount} unmatched text layer(s) before applying.`,
+                      )
+                    }
+                    return
+                  }
+                  void replaceDoc(result.document)
+                  setSwapPlan(null)
+                  setManualOverrides({})
+                  setConfirmOmit(false)
+                  setStatus(
+                    `Swapped to ${swapPlan.templateName} · ${result.report.mapped} mapped` +
+                      (result.report.unmatchedKept
+                        ? ` · ${result.report.unmatchedKept} kept`
+                        : '') +
+                      (result.report.unmatchedOmitted
+                        ? ` · ${result.report.unmatchedOmitted} omitted`
+                        : ''),
+                  )
+                }}
+              >
+                Apply swap
+              </button>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       <div className="ts-block">

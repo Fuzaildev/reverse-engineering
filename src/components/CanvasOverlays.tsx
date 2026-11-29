@@ -3,12 +3,14 @@ import { analyzeBalance, extractDNA } from '../lib/compositionLab'
 import { serializeCanvas } from '../lib/fabricBridge'
 import { useEditorStore } from '../store/editorStore'
 
-/** Optical balance radar + Haunt ghost over the live canvas. */
+/** Optical balance radar + Haunt ghost + layout/smart guides over the live canvas. */
 export function CanvasOverlays() {
   const canvas = useEditorStore((s) => s.canvas)
   const document = useEditorStore((s) => s.document)
   const zoom = useEditorStore((s) => s.zoom)
   const balanceVisible = useEditorStore((s) => s.balanceVisible)
+  const layoutGuidesVisible = useEditorStore((s) => s.layoutGuidesVisible)
+  const snapGuides = useEditorStore((s) => s.snapGuides)
   const hauntDataUrl = useEditorStore((s) => s.hauntDataUrl)
   const dirty = useEditorStore((s) => s.dirty)
   const layers = useEditorStore((s) => s.layers)
@@ -25,11 +27,74 @@ export function CanvasOverlays() {
 
   const w = document.width * zoom
   const h = document.height * zoom
+  const hasSnap =
+    Boolean(snapGuides) &&
+    ((snapGuides?.x.length ?? 0) > 0 || (snapGuides?.y.length ?? 0) > 0)
 
   return (
     <div className="canvas-overlays" style={{ width: w, height: h }} aria-hidden>
       {hauntDataUrl ? (
         <img className="haunt-ghost" src={hauntDataUrl} alt="" draggable={false} />
+      ) : null}
+
+      {layoutGuidesVisible ? (
+        <svg className="layout-guides" viewBox={`0 0 ${document.width} ${document.height}`}>
+          <rect
+            x={document.width * 0.04}
+            y={document.height * 0.04}
+            width={document.width * 0.92}
+            height={document.height * 0.92}
+            fill="none"
+            stroke="rgba(243,241,236,0.18)"
+            strokeDasharray="8 10"
+            strokeWidth={2}
+          />
+          <line
+            x1={document.width / 2}
+            y1={0}
+            x2={document.width / 2}
+            y2={document.height}
+            stroke="rgba(243,241,236,0.16)"
+            strokeWidth={1.5}
+          />
+          <line
+            x1={0}
+            y1={document.height / 2}
+            x2={document.width}
+            y2={document.height / 2}
+            stroke="rgba(243,241,236,0.16)"
+            strokeWidth={1.5}
+          />
+        </svg>
+      ) : null}
+
+      {hasSnap && snapGuides ? (
+        <svg className="smart-guides" viewBox={`0 0 ${document.width} ${document.height}`}>
+          {snapGuides.x.map((x) => (
+            <line
+              key={`sx-${x}`}
+              x1={x}
+              y1={0}
+              x2={x}
+              y2={document.height}
+              stroke="#f6c177"
+              strokeWidth={2}
+              strokeDasharray="4 4"
+            />
+          ))}
+          {snapGuides.y.map((y) => (
+            <line
+              key={`sy-${y}`}
+              x1={0}
+              y1={y}
+              x2={document.width}
+              y2={y}
+              stroke="#f6c177"
+              strokeWidth={2}
+              strokeDasharray="4 4"
+            />
+          ))}
+        </svg>
       ) : null}
 
       {balanceVisible && report ? (
@@ -40,17 +105,6 @@ export function CanvasOverlays() {
               <stop offset="100%" stopColor="rgba(11, 110, 79, 0)" />
             </radialGradient>
           </defs>
-          {/* Safe margin */}
-          <rect
-            x={document.width * 0.06}
-            y={document.height * 0.06}
-            width={document.width * 0.88}
-            height={document.height * 0.88}
-            fill="none"
-            stroke="rgba(243,241,236,0.22)"
-            strokeDasharray="10 8"
-            strokeWidth={2}
-          />
           {/* Visual center */}
           <circle
             cx={document.width * 0.5}

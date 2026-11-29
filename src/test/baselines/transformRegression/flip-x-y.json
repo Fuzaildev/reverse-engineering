@@ -1,0 +1,41 @@
+[
+  {
+    "id": "text-flip-x",
+    "type": "text",
+    "left": 260,
+    "top": 280,
+    "angle": 0,
+    "scaleX": 1,
+    "scaleY": 1,
+    "flipX": true,
+    "flipY": false,
+    "text": "Flip X",
+    "fontSize": 56
+  },
+  {
+    "id": "rect-flip-y",
+    "type": "rect",
+    "left": 720,
+    "top": 560,
+    "angle": 0,
+    "scaleX": 1,
+    "scaleY": 1,
+    "flipX": false,
+    "flipY": true,
+    "width": 160,
+    "height": 100
+  },
+  {
+    "id": "ellipse-flip-both",
+    "type": "ellipse",
+    "left": 540,
+    "top": 780,
+    "angle": 0,
+    "scaleX": 1,
+    "scaleY": 1,
+    "flipX": true,
+    "flipY": true,
+    "rx": 90,
+    "ry": 50
+  }
+]
