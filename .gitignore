@@ -38,3 +38,10 @@ blob-report
 
 # OS / tooling
 *.tsbuildinfo
+.agents
+
+# Kept local: CI config, lockfile, and notes
+.github
+package-lock.json
+*.md
+!/README.md
